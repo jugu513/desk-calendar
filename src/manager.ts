@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { lunarFullLabel, lunarInfo, type LunarKind } from "./lunar";
 import { addDaysStr, localDateStr, parseDateStr, weekdayIndexMon, WEEKDAY_CODES } from "./recurrence";
 import { applyAppTheme, colorVars, eventColorKey, EVENT_COLORS } from "./theme";
-import type { AiPlan, EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, ParsedEvent, Settings } from "./types";
+import type { AiHistoryEntry, AiPlan, EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, ParsedEvent, Settings } from "./types";
 import {
   $,
   escapeHtml,
@@ -42,6 +42,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   let monthOcc: Occurrence[] = [];
   let upcoming: Occurrence[] = [];
   let categoryFilter = "";
+  let aiHistory: AiHistoryEntry[] = [];
 
   root.innerHTML = `
     <div class="app-shell">
@@ -121,6 +122,22 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     } catch {
       upcoming = [];
     }
+  }
+
+  async function loadAiHistory(): Promise<void> {
+    try {
+      aiHistory = await api.aiHistoryList();
+    } catch {
+      aiHistory = [];
+    }
+  }
+
+  function aiChoiceLabel(choice: string): string {
+    if (choice === "create") return "新建事件";
+    if (choice === "update") return "修改事件";
+    if (choice === "move") return "移动日期/时间";
+    if (choice === "delete") return "删除事件";
+    return "日程操作";
   }
 
   async function refresh(): Promise<void> {
@@ -679,8 +696,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <label>怎么安排<input type="text" class="in-ai-text" maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
         <div class="ai-examples">${examples.map((ex) => `<button type="button" class="ai-example" data-example="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`).join("")}</div>
         <div class="ai-err hidden"></div>
-        <div class="ai-plan hidden"><div class="ai-sec-title">日程计划</div><pre></pre></div>
+        <div class="ai-plan hidden"><div class="ai-sec-title">日程计划</div><div class="ai-choice hidden"></div><pre></pre></div>
         <div class="ai-review hidden"><div class="ai-sec-title">复核</div><div class="ai-review-body"></div></div>
+        <div class="ai-history-box">
+          <div class="ai-sec-title">操作记录</div>
+          <div class="ai-history"></div>
+        </div>
         <div class="modal-actions">
           <button class="btn" data-v="cancel">取消</button>
           <button class="btn btn-primary" data-v="go">生成计划</button>
@@ -694,16 +715,47 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
     const planBox = wrap.querySelector(".ai-plan") as HTMLElement;
     const planPre = wrap.querySelector(".ai-plan pre") as HTMLElement;
+    const choiceEl = wrap.querySelector(".ai-choice") as HTMLElement;
     const reviewBox = wrap.querySelector(".ai-review") as HTMLElement;
     const reviewBody = wrap.querySelector(".ai-review-body") as HTMLElement;
+    const historyBox = wrap.querySelector(".ai-history") as HTMLElement;
     const close = () => wrap.remove();
     let currentPlan: AiPlan | null = null;
+    let currentInstruction = "";
     let busy = false;
+    let undoBusy = false;
     const showErr = (msg: string) => {
       errEl.textContent = msg;
       errEl.classList.remove("hidden");
     };
     const clearErr = () => errEl.classList.add("hidden");
+    const renderHistory = () => {
+      const list = aiHistory.slice(0, 10);
+      if (!list.length) {
+        historyBox.innerHTML = `<div class="ai-history-empty">还没有操作记录。</div>`;
+        return;
+      }
+      historyBox.innerHTML = list
+        .map((h) => {
+          const modeName = h.mode === "fast" ? "快速" : h.mode === "precise" ? "精准" : "标准";
+          const canUndo = !h.undone && h.undoable;
+          const status = h.undone ? "已撤回" : canUndo ? "可撤回" : "不可撤回";
+          const msg = h.messages && h.messages.length ? h.messages.join("；") : h.review || "";
+          const note = h.undone && h.undo_note ? ` · ${escapeHtml(h.undo_note)}` : "";
+          return `<div class="ai-history-item" data-hid="${escapeHtml(h.id)}">
+            <div class="ai-history-head">
+              <span class="ai-history-time">${escapeHtml(h.at)}</span>
+              <span class="ai-history-mode">${escapeHtml(modeName)}</span>
+              <span class="ai-history-badge ${h.undone ? "undone" : canUndo ? "ok" : "muted"}">${status}</span>
+              ${canUndo ? `<button type="button" class="btn btn-sm ai-undo" data-undo="${escapeHtml(h.id)}">撤回</button>` : ""}
+            </div>
+            <div class="ai-history-inst">${escapeHtml(h.instruction || "（无指令）")}</div>
+            <div class="ai-history-msg">${escapeHtml(msg)}${note}</div>
+          </div>`;
+        })
+        .join("");
+    };
+    void loadAiHistory().then(renderHistory);
     const submit = () => {
       const text = input.value.trim();
       if (!text) {
@@ -718,14 +770,18 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       goBtn.disabled = true;
       goBtn.textContent = "生成中…";
       confirmBtn.classList.add("hidden");
+      choiceEl.classList.add("hidden");
       currentPlan = null;
       void api
         .aiPlanCalendar(text)
         .then((res) => {
           currentPlan = res;
+          currentInstruction = text;
           goBtn.disabled = false;
           goBtn.textContent = "重新生成";
           planPre.textContent = res.plan;
+          choiceEl.textContent = `AI 判定：${aiChoiceLabel(res.choice)} · 共 ${res.rounds} 轮`;
+          choiceEl.classList.remove("hidden");
           planBox.classList.remove("hidden");
           reviewBody.innerHTML = `<span class="ai-badge ${res.authorized ? "ok" : "warn"}">${res.authorized ? "已授权" : "待确认"}</span><span class="ai-review-text">${escapeHtml(res.review || "")}</span>`;
           reviewBox.classList.remove("hidden");
@@ -745,12 +801,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       confirmBtn.disabled = true;
       confirmBtn.textContent = "执行中…";
       void api
-        .aiApplyCalendar(currentPlan.plan)
+        .aiApplyCalendar(currentInstruction || input.value.trim(), currentPlan)
         .then(async (res) => {
           close();
           const msg = res.messages && res.messages.length ? res.messages[0] : "已执行计划";
           toast(msg);
           await refresh();
+          await loadAiHistory();
         })
         .catch((err) => {
           busy = false;
@@ -769,6 +826,27 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       if (ex) {
         input.value = ex.dataset.example || "";
         input.focus();
+        return;
+      }
+      const undoBtn = t.closest("[data-undo]") as HTMLElement | null;
+      if (undoBtn) {
+        const hid = undoBtn.dataset.undo || "";
+        if (hid && !undoBusy) {
+          undoBusy = true;
+          void api
+            .aiHistoryUndo(hid)
+            .then(async (msg) => {
+              undoBusy = false;
+              toast(msg || "已撤回");
+              await refresh();
+              await loadAiHistory();
+              renderHistory();
+            })
+            .catch((err) => {
+              undoBusy = false;
+              showErr(String(err));
+            });
+        }
         return;
       }
       if (t.dataset.v === "go") submit();
@@ -1009,6 +1087,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   holidays = boot.holidays;
   applyAppTheme(settings.theme);
   events = await api.listEvents();
+  await loadAiHistory();
   await loadCalendarData();
   render();
   const pending = await api.takeManagerAction();

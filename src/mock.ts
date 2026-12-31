@@ -9,6 +9,13 @@ interface MockState {
   events: T.EventItem[];
   settings: T.Settings;
   holidays: T.HolidaysFile;
+  aiHistory: T.AiHistoryEntry[];
+}
+
+interface MockUndoData {
+  created: string[];
+  before: T.EventItem[];
+  deleted: T.EventItem[];
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -186,7 +193,7 @@ function seedEvents(): T.EventItem[] {
 }
 
 function seedState(): MockState {
-  return { events: seedEvents(), settings: defaultSettings(), holidays: sampleHolidays() };
+  return { events: seedEvents(), settings: defaultSettings(), holidays: sampleHolidays(), aiHistory: [] };
 }
 
 function load(): MockState {
@@ -199,6 +206,7 @@ function load(): MockState {
       parsed.settings.ai = { ...defs.ai, ...(parsed.settings.ai || {}) };
       parsed.settings.categories = Array.isArray(parsed.settings.categories) ? parsed.settings.categories : defs.categories;
       parsed.holidays = parsed.holidays && parsed.holidays.days ? parsed.holidays : sampleHolidays();
+      parsed.aiHistory = Array.isArray(parsed.aiHistory) ? parsed.aiHistory : [];
       parsed.events = (parsed.events || []).map((e) => ({
         ...e,
         category: e.category || "",
@@ -336,14 +344,19 @@ function dslQuote(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
 }
 
+function mockChoice(instruction: string): "create" | "update" | "move" | "delete" {
+  const text = instruction.trim();
+  if (/取消|删除|删掉|去掉/.test(text)) return "delete";
+  if (/移到|挪到|推迟|延期|改到/.test(text)) return "move";
+  if (/修改|改一下|改名|改时间|调整|更新|改成|改/.test(text)) return "update";
+  return "create";
+}
+
 function buildMockPlan(instruction: string, s: MockState): string {
   const text = instruction.trim();
   const today = localDateStr(new Date());
   let rest = text;
-  let action: "create" | "update" | "move" | "delete" = "create";
-  if (/取消|删除|删掉|去掉/.test(text)) action = "delete";
-  else if (/移到|挪到|推迟|延期|改到/.test(text)) action = "move";
-  else if (/修改|改一下|改名|改时间|调整|更新|改成|改/.test(text)) action = "update";
+  const action = mockChoice(text);
 
   const dateOffsets: Record<string, number> = { 今天: 0, 明天: 1, 后天: 2, 大后天: 3 };
   const dateTokens: string[] = [];
@@ -622,7 +635,7 @@ function mockParseRepeatArg(v: string, lineNo: number): string {
   return v;
 }
 
-function applyMockPlan(s: MockState, plan: string): string[] {
+function applyMockPlan(s: MockState, plan: string, undo: MockUndoData): string[] {
   const ops = parseMockPlan(plan);
   const messages: string[] = [];
   for (const op of ops) {
@@ -677,12 +690,14 @@ function applyMockPlan(s: MockState, plan: string): string[] {
         updated_at: now,
       };
       s.events.push(ev);
+      undo.created.push(ev.id);
       messages.push(`已新建日程：${ev.title} ${ev.date} ${mockTimeLabel(ev)}`);
       continue;
     }
     if (op.op === "update") {
       const matchTitle = String(op.pos[0] || "").trim();
       const existing = mockFindEvent(s, matchTitle, kv.date, kv.id);
+      undo.before.push({ ...existing });
       const next: T.EventItem = { ...existing };
       if (kv.title !== undefined) {
         const t = kv.title.trim();
@@ -736,6 +751,7 @@ function applyMockPlan(s: MockState, plan: string): string[] {
       const date = String(kv.date || "").trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：move 缺少 date 参数`);
       const existing = mockFindEvent(s, matchTitle);
+      undo.before.push({ ...existing });
       const next: T.EventItem = { ...existing, date };
       if (kv.start !== undefined || kv.end !== undefined) {
         if (next.all_day) {
@@ -758,10 +774,15 @@ function applyMockPlan(s: MockState, plan: string): string[] {
     }
     const matchTitle = String(op.pos[0] || "").trim();
     const existing = mockFindEvent(s, matchTitle, kv.date);
+    undo.deleted.push({ ...existing });
     s.events = s.events.filter((e) => e.id !== existing.id);
     messages.push(`已删除日程：${existing.title} ${existing.date}`);
   }
   return messages;
+}
+
+function mockLocalStamp(d: Date): string {
+  return `${localDateStr(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
@@ -976,6 +997,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (ai.enabled === false) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
       const mode = mockMode(ai.mode);
       const plan = buildMockPlan(instruction, s);
+      const choice = mockChoice(instruction);
       const review =
         mode === "fast"
           ? "快速模式：直接生成，未做复核"
@@ -988,15 +1010,86 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         review,
         authorized: true,
         rounds: mode === "fast" ? 1 : mode === "precise" ? 3 : 2,
+        choice,
       } satisfies T.AiPlan;
     }
     case "ai_apply_calendar": {
-      const plan = String(args.plan || "").trim();
-      if (!plan) throw new Error("没有可执行的计划");
-      const messages = applyMockPlan(s, plan);
+      const instruction = String(args.instruction || "").trim();
+      const rawPlan = args.plan;
+      const planObj: T.AiPlan | null =
+        rawPlan && typeof rawPlan === "object"
+          ? (rawPlan as T.AiPlan)
+          : typeof rawPlan === "string"
+            ? { mode: mockMode(s.settings.ai?.mode), plan: rawPlan, review: "", authorized: true, rounds: 1, choice: "" }
+            : null;
+      const planText = String(planObj?.plan || "").trim();
+      if (!planText) throw new Error("没有可执行的计划");
+      const undo: MockUndoData = { created: [], before: [], deleted: [] };
+      const messages = applyMockPlan(s, planText, undo);
+      const now = new Date();
+      const id = `h-${now.getTime()}`;
+      const entry: T.AiHistoryEntry = {
+        id,
+        at: mockLocalStamp(now),
+        instruction: instruction.slice(0, 500),
+        mode: String(planObj?.mode || mockMode(s.settings.ai?.mode)),
+        plan: planText,
+        review: String(planObj?.review || ""),
+        authorized: Boolean(planObj?.authorized),
+        rounds: Number(planObj?.rounds) || 1,
+        choice: String(planObj?.choice || mockChoice(instruction)),
+        messages,
+        undoable: undo.created.length + undo.before.length + undo.deleted.length > 0,
+        undone: false,
+        undo_note: "",
+        undo_data: JSON.stringify(undo),
+      };
+      s.aiHistory = [entry, ...(s.aiHistory || [])].slice(0, 100);
       save(s);
       emit("events-changed");
-      return { messages } satisfies T.AiApplyResult;
+      return { messages, history_id: id } satisfies T.AiApplyResult;
+    }
+    case "ai_history_list":
+      return [...(s.aiHistory || [])].slice(0, 100);
+    case "ai_history_undo": {
+      const id = String(args.id || "");
+      const list = s.aiHistory || [];
+      const entry = list.find((e) => e.id === id);
+      if (!entry) throw new Error("找不到这条操作记录");
+      if (entry.undone) return "这条记录已经撤回过了";
+      if (!entry.undoable) throw new Error("这条记录不支持撤回");
+      let undo: MockUndoData;
+      try {
+        undo = JSON.parse(entry.undo_data || "{}") as MockUndoData;
+      } catch {
+        throw new Error("这条记录的撤回数据已损坏");
+      }
+      const created = Array.isArray(undo.created) ? undo.created : [];
+      const before = Array.isArray(undo.before) ? undo.before : [];
+      const deleted = Array.isArray(undo.deleted) ? undo.deleted : [];
+      const createdSet = new Set(created);
+      let count = 0;
+      for (const cid of created) {
+        const beforeLen = s.events.length;
+        s.events = s.events.filter((e) => e.id !== cid);
+        if (s.events.length !== beforeLen) count++;
+      }
+      const restore = (snap: T.EventItem) => {
+        if (!snap || !snap.id || createdSet.has(snap.id)) return;
+        const idx = s.events.findIndex((e) => e.id === snap.id);
+        if (idx >= 0) s.events[idx] = { ...snap };
+        else s.events.push({ ...snap });
+        count++;
+      };
+      for (const snap of [...before].reverse()) restore(snap);
+      for (const snap of [...deleted].reverse()) restore(snap);
+      const msg = `已撤回 ${count} 项操作`;
+      entry.undone = true;
+      entry.undo_note = msg;
+      s.aiHistory = list;
+      save(s);
+      emit("events-changed");
+      return msg;
     }
     case "get_hotkey_errors":
       return [];

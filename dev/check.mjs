@@ -146,6 +146,29 @@ check(!/AI 新建|设置 → AI(?![ 智])/.test(allDocs), "文档统一使用 AI
 const uiSources = uiFiles.map((f) => read(`src/${f}`)).join("\n");
 check(!/AI 新建|设置 → AI(?![ 智])/.test(uiSources), "界面统一使用 AI 智能增强");
 
+// 操作留痕与撤回：严格选项选择、轮询重试、ai-history.json
+check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "AI 智能增强严格选项选择");
+check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "AI 智能增强生成阶段校验轮询");
+check(aiRs.includes("上次输出不合要求"), "AI 智能增强不合法输出带反馈重试");
+check(modelsRs.includes("AiHistoryEntry") && modelsRs.includes("choice") && modelsRs.includes("history_id"), "操作记录与撤回类型字段");
+const storeRs = read("src-tauri/src/store.rs");
+check(
+  storeRs.includes("ai-history.json") &&
+    storeRs.includes("list_ai_history") &&
+    storeRs.includes("add_ai_history") &&
+    storeRs.includes("mark_ai_history_undone"),
+  "操作记录持久化与撤回标记",
+);
+const commandsRs = read("src-tauri/src/commands.rs");
+check(commandsRs.includes("ai_history_list") && commandsRs.includes("ai_history_undo"), "操作记录与撤回命令");
+check(dslRs.includes("UndoData") && dslRs.includes("pub before") && dslRs.includes("pub deleted"), "DSL 执行返回撤回快照");
+check(managerTs.includes("aiHistoryList") && managerTs.includes("aiHistoryUndo") && managerTs.includes("ai-history") && managerTs.includes("操作记录"), "管理窗口操作记录与撤回");
+check(read("src/mock.ts").includes("ai_history_undo") && read("src/mock.ts").includes("aiHistory"), "mock 支持操作记录与撤回");
+check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 说明操作留痕与撤回");
+check(read("docs/FAQ.md").includes("ai-history.json") && read("docs/FAQ.md").includes("撤回"), "FAQ 说明操作记录与撤回");
+check(read("docs/FAQ.md").includes("轮询") && readme.includes("严格"), "文档说明严格选项选择与轮询重试");
+check(configTs.includes("留痕") && configTs.includes("撤回"), "更新日志包含操作留痕与撤回");
+
 if (failed) {
   console.error(`\n${failed} 项未通过`);
   process.exit(1);

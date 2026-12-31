@@ -3,7 +3,25 @@ use crate::models::{
 };
 use crate::recurrence::{event_reminder_offsets, format_minutes, parse_date, parse_time};
 use crate::store::Store;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// 撤回数据：本次新建事件 ids、被 update / move 的原事件快照、被删除的原事件快照。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct UndoData {
+    #[serde(default)]
+    pub created: Vec<String>,
+    #[serde(default)]
+    pub before: Vec<EventInput>,
+    #[serde(default)]
+    pub deleted: Vec<EventInput>,
+}
+
+impl UndoData {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.before.is_empty() && self.deleted.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateOp {
@@ -515,7 +533,7 @@ fn find_event(
     }
 }
 
-fn apply_op(store: &mut Store, op: &DslOp) -> Result<String, String> {
+fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String, String> {
     match op {
         DslOp::Create(c) => {
             let input = EventInput {
@@ -539,6 +557,7 @@ fn apply_op(store: &mut Store, op: &DslOp) -> Result<String, String> {
                 rdates: Vec::new(),
             };
             let saved = store.save_event(input)?;
+            undo.created.push(saved.id.clone());
             Ok(format!(
                 "已新建日程：{} {} {}",
                 saved.title,
@@ -548,6 +567,7 @@ fn apply_op(store: &mut Store, op: &DslOp) -> Result<String, String> {
         }
         DslOp::Update(u) => {
             let existing = find_event(store, &u.title, u.date.as_deref(), u.id.as_deref())?;
+            undo.before.push(event_to_input(&existing));
             let mut input = event_to_input(&existing);
             if let Some(t) = &u.new_title {
                 input.title = t.clone();
@@ -601,6 +621,7 @@ fn apply_op(store: &mut Store, op: &DslOp) -> Result<String, String> {
         }
         DslOp::Move(m) => {
             let existing = find_event(store, &m.title, None, None)?;
+            undo.before.push(event_to_input(&existing));
             let mut input = event_to_input(&existing);
             input.date = m.date.clone();
             if m.start.is_some() || m.end.is_some() {
@@ -630,21 +651,23 @@ fn apply_op(store: &mut Store, op: &DslOp) -> Result<String, String> {
         }
         DslOp::Delete(d) => {
             let existing = find_event(store, &d.title, d.date.as_deref(), None)?;
+            undo.deleted.push(event_to_input(&existing));
             store.delete_event(&existing.id)?;
             Ok(format!("已删除日程：{} {}", existing.title, existing.date))
         }
     }
 }
 
-/// 解析并逐条执行计划，返回中文结果消息。
-pub fn apply_plan(store: &mut Store, plan: &str) -> Result<Vec<String>, String> {
+/// 解析并逐条执行计划，返回（中文结果消息, 撤回数据）。
+pub fn apply_plan(store: &mut Store, plan: &str) -> Result<(Vec<String>, UndoData), String> {
     let ops = parse_plan(plan)?;
     let mut messages = Vec::new();
+    let mut undo = UndoData::default();
     for (i, op) in ops.iter().enumerate() {
-        let msg = apply_op(store, op).map_err(|e| format!("第 {} 条操作失败：{e}", i + 1))?;
+        let msg = apply_op(store, op, &mut undo).map_err(|e| format!("第 {} 条操作失败：{e}", i + 1))?;
         messages.push(msg);
     }
-    Ok(messages)
+    Ok((messages, undo))
 }
 
 #[cfg(test)]
@@ -768,23 +791,31 @@ mod tests {
     fn applies_create_update_move_delete() {
         let (_dir, mut store) = new_store();
         let plan = "create \"开会\" date=2027-01-02 start=15:00 end=16:00 remind=15 repeat=weekly category=\"工作\" notes=\"带材料\"\nupdate \"开会\" date=2027-01-02 title=\"项目开会\" start=10:00 end=11:00 remind=none repeat=none category=\"生活\" notes=\"改备注\"\nmove \"项目开会\" date=2027-01-03 start=14:00 end=15:00\ndelete \"项目开会\" date=2027-01-03";
-        let messages = apply_plan(&mut store, plan).unwrap();
+        let (messages, undo) = apply_plan(&mut store, plan).unwrap();
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[0], "已新建日程：开会 2027-01-02 15:00-16:00");
         assert!(messages[1].starts_with("已更新日程：项目开会"));
         assert!(messages[2].starts_with("已移动日程：项目开会 2027-01-03"));
         assert_eq!(messages[3], "已删除日程：项目开会 2027-01-03");
         assert!(store.list_events().is_empty());
+        assert_eq!(undo.created.len(), 1);
+        assert_eq!(undo.before.len(), 2);
+        assert_eq!(undo.deleted.len(), 1);
+        assert_eq!(undo.before[0].title, "开会");
+        assert_eq!(undo.deleted[0].title, "项目开会");
+        assert_eq!(undo.deleted[0].date, "2027-01-03");
     }
 
     #[test]
     fn execute_fields_and_reminder_compat() {
         let (_dir, mut store) = new_store();
-        let msgs = apply_plan(
+        let (msgs, undo) = apply_plan(
             &mut store,
             "create \"体检\" date=2027-02-01 all_day=true remind=0\ncreate \"周会\" date=2027-02-02 start=09:00 end=10:00 remind=30 repeat=daily category=\"工作\"",
         )
         .unwrap();
+        assert_eq!(undo.created.len(), 2);
+        assert!(undo.before.is_empty() && undo.deleted.is_empty());
         assert_eq!(msgs[0], "已新建日程：体检 2027-02-01 全天");
         let events = store.list_events();
         assert_eq!(events.len(), 2);
@@ -852,8 +883,10 @@ mod tests {
             })
             .unwrap();
         let plan = format!("update \"旧事件\" id={} all_day=false start=08:00 end=09:00", saved.id);
-        let msgs = apply_plan(&mut store, &plan).unwrap();
+        let (msgs, undo) = apply_plan(&mut store, &plan).unwrap();
         assert_eq!(msgs[0], "已更新日程：旧事件 2027-03-01 08:00-09:00");
+        assert_eq!(undo.before.len(), 1);
+        assert!(undo.before[0].all_day);
         let ev = store.get_event(&saved.id).unwrap();
         assert!(!ev.all_day);
         assert_eq!(ev.start_time, "08:00");

@@ -292,21 +292,192 @@ fn parse_review(raw: &str) -> ReviewOutcome {
     ReviewOutcome::Comment(note)
 }
 
-/// 按当前模式生成日程计划并复核：
-/// fast 只生成一轮；standard 生成后复核 1 轮；precise 生成后最多复核 3 轮，直到通过。
-pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+/// 严格选项选择的尝试次数上限：fast=2、standard=3、precise=5。
+fn choose_max_attempts(mode: &str) -> u32 {
+    match valid_mode(mode).as_str() {
+        "fast" => 2,
+        "precise" => 5,
+        _ => 3,
+    }
+}
+
+/// 计划生成阶段的尝试次数上限：fast=2、standard=3、precise=4。
+fn plan_max_generations(mode: &str) -> u32 {
+    match valid_mode(mode).as_str() {
+        "fast" => 2,
+        "standard" => 3,
+        _ => 4,
+    }
+}
+
+/// 清理选项输出：去围栏、取首行、去空白 / 引号 / 标点。
+fn clean_choice(raw: &str) -> String {
+    let stripped = strip_code_fence(raw);
+    let first = stripped.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("");
+    let s = first.trim_start_matches(|c: char| matches!(c, '-' | '*' | '>' | '#' | '+' | ' ' | '\t'));
+    s.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '`'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
+                    | '《'
+                    | '》'
+                    | '.'
+                    | '。'
+                    | ','
+                    | '，'
+                    | '、'
+                    | ':'
+                    | '：'
+                    | ';'
+                    | '；'
+                    | '!'
+                    | '！'
+                    | '?'
+                    | '？'
+                    | '*'
+                    | '_'
+                    | '~'
+                    | '—'
+                    | '-'
+            )
+    })
+    .to_string()
+}
+
+/// 大小写不敏感精确匹配选项代号；也允许精确匹配中文说明映射回代号。
+fn match_choice(cleaned: &str, options: &[(&str, &str)]) -> Option<String> {
+    if cleaned.is_empty() {
+        return None;
+    }
+    for (key, _desc) in options {
+        if cleaned.eq_ignore_ascii_case(key.trim()) {
+            return Some((*key).to_string());
+        }
+    }
+    for (key, desc) in options {
+        let d = desc.trim();
+        if !d.is_empty() && cleaned == d {
+            return Some((*key).to_string());
+        }
+    }
+    None
+}
+
+/// 严格选项选择：system 要求只输出选项代号本身，不合法就带着反馈继续轮询。
+/// 返回（选中的代号, 实际尝试次数）。
+pub fn choose_with<F>(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+    call: F,
+) -> Result<(String, u32), String>
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
         return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
     }
+    if options.is_empty() {
+        return Err("AI 智能增强没有可选的操作选项".into());
+    }
     let mode = valid_mode(&ai.mode);
-    let mut rounds: u32 = 1;
-    let raw = call(system, user)?;
-    let mut plan = clean_plan(&raw);
-    if !has_dsl_op(&plan) {
-        return Err("AI 智能增强没有返回可执行的计划，请换个说法再试".into());
+    let max_attempts = choose_max_attempts(&mode);
+    let list = options
+        .iter()
+        .map(|(k, d)| format!("- {k}：{d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keys = options.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" / ");
+    let system = format!(
+        "你是选项分类助手。只能从给定选项里选一个，只输出选项代号本身，不要解释、标点或 Markdown。\n可选选项：\n{list}\n只输出以下代号之一：{keys}"
+    );
+    let base_user = question.trim().to_string();
+    let mut user = base_user.clone();
+    for attempt in 1..=max_attempts {
+        let raw = call(&system, &user)?;
+        let cleaned = clean_choice(&raw);
+        if let Some(key) = match_choice(&cleaned, options) {
+            return Ok((key, attempt));
+        }
+        user = format!("{user}\n上次输出不合要求，只能输出以下代号之一：{keys}");
+    }
+    Err(format!(
+        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+    ))
+}
+
+/// 用 chat 调 choose_with，真正请求 AI 智能增强。
+pub fn run_choose(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+) -> Result<(String, u32), String> {
+    choose_with(ai, question, options, |s, u| chat(ai, s, u))
+}
+
+/// 按当前模式生成日程计划并复核：
+/// 生成阶段清理后为空或 validate 不通过时带反馈轮询重试（fast=2、standard=3、precise=4）；
+/// 生成成功后 fast 直接授权；standard 复核 1 轮；precise 最多复核 3 轮，直到通过。
+/// 复核修正后的计划也要 validate，不合法则保留原计划并记说明。
+pub fn plan_with_validate<F, V>(
+    ai: &AiSettings,
+    system: &str,
+    user: &str,
+    validate: V,
+    call: F,
+) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+    V: Fn(&str) -> Result<(), String>,
+{
+    if !ai.enabled {
+        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+    }
+    let mode = valid_mode(&ai.mode);
+    let max_gen = plan_max_generations(&mode);
+    let mut rounds: u32 = 0;
+    let mut plan = String::new();
+    let mut last_err = String::new();
+    let mut gen_user = user.to_string();
+    for _ in 0..max_gen {
+        rounds += 1;
+        let raw = call(system, &gen_user)?;
+        let cleaned = clean_plan(&raw);
+        let check = if !has_dsl_op(&cleaned) {
+            Err("没有返回可执行的 DSL 操作".to_string())
+        } else {
+            validate(&cleaned)
+        };
+        match check {
+            Ok(()) => {
+                plan = cleaned;
+                last_err.clear();
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+                gen_user = format!(
+                    "{user}\n上次输出不合要求：{last_err}。请只输出符合要求的 DSL 操作，不要解释或 Markdown 代码块。"
+                );
+            }
+        }
+    }
+    if plan.is_empty() {
+        return Err(if last_err.is_empty() {
+            "AI 智能增强没有返回可执行的计划，请换个说法再试".into()
+        } else {
+            format!("AI 智能增强没有返回可执行的计划（{last_err}），请换个说法再试")
+        });
     }
     if mode == "fast" {
         return Ok(AiPlan {
@@ -315,6 +486,7 @@ where
             review: "快速模式：直接生成，未做复核".into(),
             authorized: true,
             rounds,
+            choice: String::new(),
         });
     }
     let max_reviews: u32 = if mode == "precise" { 3 } else { 1 };
@@ -332,8 +504,12 @@ where
                 break;
             }
             ReviewOutcome::Revised(new_plan) => {
-                plan = new_plan;
-                review = "复核提出修改，已更新计划".into();
+                if let Err(e) = validate(&new_plan) {
+                    review = format!("复核提出修改，但修改后的计划不合法（{e}），保留原计划");
+                } else {
+                    plan = new_plan;
+                    review = "复核提出修改，已更新计划".into();
+                }
             }
             ReviewOutcome::Comment(note) => {
                 review = note;
@@ -350,12 +526,34 @@ where
         review,
         authorized,
         rounds,
+        choice: String::new(),
     })
+}
+
+/// 按当前模式生成日程计划并复核，不做额外校验。
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    plan_with_validate(ai, system, user, |_| Ok(()), call)
 }
 
 /// 用 chat 调 plan_with，真正请求 AI 智能增强。
 pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
-    plan_with(ai, system, user, |s, u| chat(ai, s, u))
+    plan_with_validate(ai, system, user, |_| Ok(()), |s, u| chat(ai, s, u))
+}
+
+/// 用 chat 调 plan_with_validate，生成阶段带校验轮询重试。
+pub fn run_plan_checked<V>(
+    ai: &AiSettings,
+    system: &str,
+    user: &str,
+    validate: V,
+) -> Result<AiPlan, String>
+where
+    V: Fn(&str) -> Result<(), String>,
+{
+    plan_with_validate(ai, system, user, validate, |s, u| chat(ai, s, u))
 }
 
 #[cfg(test)]
@@ -626,6 +824,206 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = run_plan(&ai, "sys", "user").unwrap_err();
+        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+    }
+
+    const OP_OPTIONS: [(&str, &str); 4] = [
+        ("create", "新建事件"),
+        ("update", "修改事件"),
+        ("move", "移动日期/时间"),
+        ("delete", "删除事件"),
+    ];
+
+    #[test]
+    fn choose_accepts_fenced_and_noisy_key() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let (key, attempts) = choose_with(&ai, "明天开会", &OP_OPTIONS, |sys, _u| {
+            assert!(sys.contains("只能从给定选项里选一个"));
+            assert!(sys.contains("不要解释、标点或 Markdown"));
+            assert!(sys.contains("- create：新建事件"));
+            assert!(sys.contains("- delete：删除事件"));
+            Ok("```\n  Update。 \n```".into())
+        })
+        .unwrap();
+        assert_eq!(key, "update");
+        assert_eq!(attempts, 1);
+
+        let (key2, _) = choose_with(&ai, "明天开会", &OP_OPTIONS, |_s, _u| Ok("「delete」".into())).unwrap();
+        assert_eq!(key2, "delete");
+    }
+
+    #[test]
+    fn choose_matches_chinese_description() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let (key, attempts) =
+            choose_with(&ai, "明天开会", &OP_OPTIONS, |_s, _u| Ok("移动日期/时间".into())).unwrap();
+        assert_eq!(key, "move");
+        assert_eq!(attempts, 1);
+        let (key2, _) = choose_with(&ai, "明天开会", &OP_OPTIONS, |_s, _u| Ok("新建事件".into())).unwrap();
+        assert_eq!(key2, "create");
+    }
+
+    #[test]
+    fn choose_retries_with_feedback_until_valid() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = std::cell::Cell::new(0u32);
+        let (key, attempts) = choose_with(&ai, "明天开会", &OP_OPTIONS, |_s, u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 1 {
+                assert!(!u.contains("上次输出不合要求"));
+                Ok("我觉得是 create 吧，因为要开会".into())
+            } else {
+                assert!(u.contains("上次输出不合要求，只能输出以下代号之一：create / update / move / delete"));
+                Ok("create".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(key, "create");
+        assert_eq!(attempts, 2);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn choose_fails_after_mode_limit() {
+        for (mode, expect_calls) in [("fast", 2u32), ("standard", 3), ("precise", 5)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = std::cell::Cell::new(0u32);
+            let err = choose_with(&ai, "明天开会", &OP_OPTIONS, |_s, _u| {
+                calls.set(calls.get() + 1);
+                Ok("不知道".into())
+            })
+            .unwrap_err();
+            assert_eq!(calls.get(), expect_calls, "mode={mode}");
+            assert!(err.contains("AI 智能增强没有按要求输出选项"), "err={err}");
+            assert!(err.contains("只能选：create / update / move / delete"), "err={err}");
+            assert!(err.contains("请重试或换精准模式"), "err={err}");
+        }
+    }
+
+    #[test]
+    fn choose_disabled_returns_enhancement_error() {
+        let mut ai = AiSettings::default();
+        ai.enabled = false;
+        let err = choose_with(&ai, "q", &OP_OPTIONS, |_s, _u| panic!("未开启不应调用")).unwrap_err();
+        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+    }
+
+    #[test]
+    fn plan_with_validate_retries_on_parse_failure() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "明天开会",
+            |p: &str| {
+                if p.contains("start=15:00") {
+                    Ok(())
+                } else {
+                    Err("缺少开始时间".into())
+                }
+            },
+            |_s, u| {
+                let n = calls.get() + 1;
+                calls.set(n);
+                if n == 1 {
+                    Ok("create \"开会\" date=2027-01-02".into())
+                } else {
+                    assert!(u.contains("上次输出不合要求：缺少开始时间"));
+                    assert!(u.contains("明天开会"));
+                    Ok("create \"开会\" date=2027-01-02 start=15:00 end=16:00".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(plan.rounds, 2);
+        assert!(plan.authorized);
+        assert!(plan.plan.contains("start=15:00"));
+    }
+
+    #[test]
+    fn plan_with_validate_empty_output_retries_and_limits_by_mode() {
+        for (mode, expect_calls) in [("fast", 2u32), ("standard", 3), ("precise", 4)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = std::cell::Cell::new(0u32);
+            let err = plan_with_validate(
+                &ai,
+                "sys",
+                "开会",
+                |_p: &str| Ok(()),
+                |_s, _u| {
+                    calls.set(calls.get() + 1);
+                    Ok("好的，我来帮你安排".into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls.get(), expect_calls, "mode={mode}");
+            assert!(err.contains("AI 智能增强没有返回可执行的计划"), "err={err}");
+        }
+    }
+
+    #[test]
+    fn plan_with_validate_failure_reports_validate_error() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let err = plan_with_validate(
+            &ai,
+            "sys",
+            "开会",
+            |_p: &str| Err("第 1 行：不认识的操作".into()),
+            |_s, _u| Ok("create \"开会\" date=2027-01-02".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("AI 智能增强没有返回可执行的计划"), "err={err}");
+        assert!(err.contains("第 1 行：不认识的操作"), "err={err}");
+    }
+
+    #[test]
+    fn review_revision_invalid_keeps_original_plan_with_note() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "开会",
+            |p: &str| {
+                if p.contains("bad") {
+                    Err("非法操作".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_s, _u| {
+                let n = calls.get() + 1;
+                calls.set(n);
+                if n == 1 {
+                    Ok("create \"开会\" date=2027-01-02".into())
+                } else {
+                    Ok("create \"bad\" date=2027-01-03".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert!(!plan.authorized);
+        assert_eq!(plan.plan, "create \"开会\" date=2027-01-02");
+        assert!(plan.review.contains("保留原计划"), "review={}", plan.review);
+    }
+
+    #[test]
+    fn run_plan_checked_uses_validate_and_chat_error_when_disabled() {
+        let mut ai = AiSettings::default();
+        ai.enabled = false;
+        let err = run_plan_checked(&ai, "sys", "user", |_p: &str| Ok(())).unwrap_err();
         assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
     }
 }

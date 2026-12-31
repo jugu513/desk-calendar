@@ -1,1 +1,1 @@
-ed053e46777801bc27b6002f4305f24f6590506d5c16e33b376bdd712c6d9b8a  DeskCalendar_0.1.0_win64_portable.zip
+0ace02abd874c3a43e55b04d54046678f82a3cb119b453a00f1a85097e58ad04  DeskCalendar_0.1.0_win64_portable.zip

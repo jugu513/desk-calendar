@@ -121,6 +121,8 @@ pub fn run() {
             commands::parse_event_nl,
             commands::ai_plan_calendar,
             commands::ai_apply_calendar,
+            commands::ai_history_list,
+            commands::ai_history_undo,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

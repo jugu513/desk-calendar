@@ -172,7 +172,7 @@ try {
   await page.waitForTimeout(200);
   check((await page.locator(".ev-item").count()) === allCount, "切回「全部」分类");
 
-  // AI 智能增强：生成计划 → 复核授权 → 确认执行
+  // AI 智能增强：严格选型 → 生成计划 → 复核授权 → 确认执行 → 操作记录 → 撤回
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()).includes("AI 智能增强"), "AI 智能增强弹窗标题");
@@ -184,6 +184,8 @@ try {
   check(planText.includes("create"), "AI 智能增强生成 DSL 计划");
   check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "AI 智能增强计划包含标题 / 日期 / 时间");
   check(planText.includes("remind=15"), "AI 智能增强计划包含提醒");
+  const choiceText = await page.locator(".ai-choice").textContent();
+  check(choiceText.includes("AI 判定：新建事件") && /共 \d+ 轮/.test(choiceText), "AI 智能增强显示判定与轮数");
   const reviewText = await page.locator(".ai-review").textContent();
   check(reviewText.includes("已授权") || reviewText.includes("待确认"), "AI 智能增强显示复核结果");
   await page.click(".ai-confirm");
@@ -193,6 +195,51 @@ try {
   check(!!aiEvent && aiEvent.date === localDate(1) && aiEvent.start_time === "15:00" && aiEvent.end_time === "16:00", "AI 智能增强确认执行写入事件");
   check(!!aiEvent && Array.isArray(aiEvent.reminders) && aiEvent.reminders.includes(15), "AI 智能增强确认执行保存提醒");
   check((await page.locator(".ev-item").allTextContents()).some((t) => t.includes("开会")), "AI 智能增强执行后事件列表出现新事件");
+
+  // 操作记录出现，点击撤回后新建事件被移除
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.waitForSelector(".ai-history-item");
+  const histText = await page.locator(".ai-history").textContent();
+  check(histText.includes("开会") && histText.includes("可撤回"), "操作记录显示可撤回记录");
+  check((await page.locator(".ai-history-item .ai-undo").count()) >= 1, "操作记录显示撤回按钮");
+  const aiEventId = aiEvent?.id;
+  await page.locator(".ai-history-item .ai-undo").first().click();
+  await page.waitForTimeout(500);
+  const aiEventLeft = await page.evaluate(
+    (id) => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.some((e) => e.id === id),
+    aiEventId,
+  );
+  check(!aiEventLeft, "撤回后新建事件被移除");
+  check((await page.locator(".ai-history").textContent()).includes("已撤回"), "撤回后操作记录标记已撤回");
+  check((await page.locator(".ai-history-item .ai-undo").count()) === 0, "已撤回记录不再显示撤回按钮");
+  await page.click('.ai-modal [data-v="cancel"]');
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+  check(!(await page.locator(".ev-list").textContent()).includes("开会"), "撤回后事件列表不再显示该事件");
+
+  // 移动类需求严格选型，撤回后还原移动前的事件
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.fill(".in-ai-text", "把明天的项目评审推迟到后天下午4点");
+  await page.click('.ai-modal [data-v="go"]');
+  await page.waitForSelector(".ai-plan:not(.hidden)");
+  const movePlan = await page.locator(".ai-plan").textContent();
+  check(movePlan.includes("move"), "AI 智能增强移动类需求生成 move 计划");
+  check((await page.locator(".ai-choice").textContent()).includes("AI 判定：移动日期/时间"), "AI 智能增强移动类需求严格选型");
+  await page.click(".ai-confirm");
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+  await page.waitForTimeout(400);
+  const movedEv = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "项目评审"));
+  check(!!movedEv && movedEv.date === localDate(2) && movedEv.start_time === "16:00", "AI 智能增强移动事件生效");
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.waitForSelector(".ai-history-item");
+  await page.locator(".ai-history-item .ai-undo").first().click();
+  await page.waitForTimeout(500);
+  const restoredEv = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "项目评审"));
+  check(!!restoredEv && restoredEv.date === localDate(1) && restoredEv.start_time === "14:00", "撤回后还原移动前的事件");
+  await page.click('.ai-modal [data-v="cancel"]');
+  await page.waitForSelector(".ai-modal", { state: "detached" });
 
   // 5. 挂件窗口
   const wctx = await browser.newContext({ viewport: { width: 340, height: 440 } });

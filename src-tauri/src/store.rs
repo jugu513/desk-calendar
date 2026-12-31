@@ -212,11 +212,14 @@ fn prune_reminded_keys(keys: &mut Vec<String>, today: NaiveDate) {
     }
 }
 
+pub const MAX_AI_HISTORY: usize = 100;
+
 pub struct Store {
     pub root_dir: PathBuf,
     pub data_dir: PathBuf,
     pub settings: Settings,
     pub events_file: EventFile,
+    pub ai_history: Vec<AiHistoryEntry>,
 }
 
 impl Store {
@@ -244,17 +247,74 @@ impl Store {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(data_dir.join("backups"));
         let events_file: EventFile = read_json(&data_dir.join("events.json")).unwrap_or_default();
+        let history_file: AiHistoryFile = read_json(&data_dir.join("ai-history.json")).unwrap_or_default();
+        let mut ai_history = history_file.entries;
+        ai_history.truncate(MAX_AI_HISTORY);
         let _ = holidays::ensure_holidays(&data_dir);
         Store {
             root_dir,
             data_dir,
             settings,
             events_file,
+            ai_history,
         }
     }
 
     pub fn events_path(&self) -> PathBuf {
         self.data_dir.join("events.json")
+    }
+
+    pub fn ai_history_path(&self) -> PathBuf {
+        self.data_dir.join("ai-history.json")
+    }
+
+    pub fn list_ai_history(&self) -> Vec<AiHistoryEntry> {
+        self.ai_history.clone()
+    }
+
+    fn save_ai_history_file(&self) -> Result<(), String> {
+        let file = AiHistoryFile {
+            version: 1,
+            entries: self.ai_history.clone(),
+        };
+        write_json(&self.ai_history_path(), &file)
+    }
+
+    pub fn add_ai_history(&mut self, entry: AiHistoryEntry) -> Result<(), String> {
+        self.ai_history.insert(0, entry);
+        self.ai_history.truncate(MAX_AI_HISTORY);
+        self.save_ai_history_file()
+    }
+
+    pub fn mark_ai_history_undone(&mut self, id: &str, note: &str) -> Result<(), String> {
+        let Some(item) = self.ai_history.iter_mut().find(|e| e.id == id) else {
+            return Err("找不到这条操作记录".into());
+        };
+        item.undone = true;
+        item.undo_note = note.to_string();
+        self.save_ai_history_file()
+    }
+
+    /// 撤回时用：已存在则按 id 更新，不存在则按原 id 重新插入（保留原 id）。
+    pub fn restore_event(&mut self, mut input: EventInput) -> Result<Event, String> {
+        let want_id = input.id.clone().filter(|id| !id.trim().is_empty());
+        if let Some(id) = want_id.as_deref() {
+            if self.events_file.events.iter().any(|e| e.id == id) {
+                return self.save_event(input);
+            }
+        }
+        input.id = None;
+        let mut saved = self.save_event(input)?;
+        if let Some(id) = want_id {
+            if valid_id(&id) && self.events_file.events.iter().all(|e| e.id != id) {
+                if let Some(item) = self.events_file.events.iter_mut().find(|e| e.id == saved.id) {
+                    item.id = id.clone();
+                }
+                saved.id = id;
+                self.save_events_file()?;
+            }
+        }
+        Ok(saved)
     }
 
     pub fn backups_dir(&self) -> PathBuf {
@@ -693,7 +753,7 @@ impl Store {
             return Err("目标文件夹不是空的，请选一个空文件夹".into());
         }
         let _ = self.save_events_file();
-        for name in ["events.json", "holidays.json", "backups"] {
+        for name in ["events.json", "ai-history.json", "holidays.json", "backups"] {
             move_path(&self.data_dir.join(name), &target.join(name))?;
         }
         self.data_dir = target.clone();
@@ -746,6 +806,14 @@ impl Store {
             let data = serde_json::to_vec_pretty(&sample).map_err(|e| format!("序列化失败: {e}"))?;
             Self::zip_add_bytes(zw, "holidays.json", &data)?;
         }
+        // 操作留痕不含密钥，随备份 / 导出一起带走
+        let history = AiHistoryFile {
+            version: 1,
+            entries: self.ai_history.clone(),
+        };
+        let history_json =
+            serde_json::to_vec_pretty(&history).map_err(|e| format!("序列化失败: {e}"))?;
+        Self::zip_add_bytes(zw, "ai-history.json", &history_json)?;
         Ok(())
     }
 
@@ -922,6 +990,7 @@ impl Store {
         let mut events_json: Option<String> = None;
         let mut holidays_json: Option<Vec<u8>> = None;
         let mut settings_json: Option<Vec<u8>> = None;
+        let mut history_json: Option<Vec<u8>> = None;
         for i in 0..archive.len() {
             let Ok(mut f) = archive.by_index(i) else {
                 continue;
@@ -949,6 +1018,11 @@ impl Store {
                 if f.read_to_end(&mut data).is_ok() {
                     settings_json = Some(data);
                 }
+            } else if base == "ai-history.json" && f.size() <= 5 * 1024 * 1024 {
+                let mut data = Vec::new();
+                if f.read_to_end(&mut data).is_ok() {
+                    history_json = Some(data);
+                }
             }
         }
         let Some(raw) = events_json else {
@@ -967,6 +1041,20 @@ impl Store {
         if let Some(data) = holidays_json {
             if let Ok(hf) = serde_json::from_slice::<HolidaysFile>(&data) {
                 let _ = write_json(&holidays::holidays_path(&self.data_dir), &hf);
+            }
+        }
+        if let Some(data) = history_json {
+            if let Ok(hf) = serde_json::from_slice::<AiHistoryFile>(&data) {
+                let mut merged = self.ai_history.clone();
+                for e in hf.entries {
+                    if !e.id.trim().is_empty() && merged.iter().all(|x| x.id != e.id) {
+                        merged.push(e);
+                    }
+                }
+                merged.sort_by(|a, b| b.at.cmp(&a.at));
+                merged.truncate(MAX_AI_HISTORY);
+                self.ai_history = merged;
+                let _ = self.save_ai_history_file();
             }
         }
         if let Some(data) = settings_json {
@@ -1337,6 +1425,66 @@ mod tests {
         assert_eq!(store2.settings.categories[0].name, "工作");
         assert_eq!(store2.settings.ai.base_url, "https://example.com/v1");
         assert_eq!(store2.list_events()[0].category, "工作");
+    }
+
+    #[test]
+    fn ai_history_persists_caps_and_restores_events() {
+        let (dir, mut store) = new_store();
+        for i in 0..105 {
+            store
+                .add_ai_history(AiHistoryEntry {
+                    id: format!("h-{i}"),
+                    at: format!("2027-01-01 00:00:{i:02}"),
+                    instruction: "x".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let list = store.list_ai_history();
+        assert_eq!(list.len(), MAX_AI_HISTORY);
+        assert_eq!(list[0].id, "h-104");
+        assert!(store.ai_history_path().is_file());
+        store.mark_ai_history_undone("h-104", "已撤回 1 项操作").unwrap();
+        assert!(store.mark_ai_history_undone("missing", "x").is_err());
+
+        let reloaded = Store::load_at(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        let entry = reloaded.list_ai_history().into_iter().find(|e| e.id == "h-104").unwrap();
+        assert!(entry.undone);
+        assert_eq!(entry.undo_note, "已撤回 1 项操作");
+
+        // 导出包含 ai-history.json（不带密钥）
+        let export = dir.path().join("export.zip");
+        store.export_zip(&export).unwrap();
+        let file = fs::File::open(&export).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("ai-history.json").is_ok());
+
+        // 还原删除前的事件，保留原 id
+        let ev = store.save_event(input("撤回测试", "2027-01-05")).unwrap();
+        let snap = EventInput {
+            id: Some(ev.id.clone()),
+            title: ev.title.clone(),
+            date: ev.date.clone(),
+            all_day: false,
+            start_time: ev.start_time.clone(),
+            end_time: ev.end_time.clone(),
+            notes: ev.notes.clone(),
+            color: ev.color.clone(),
+            remind: ev.remind.clone(),
+            repeat: ev.repeat.clone(),
+            repeat_interval: Some(ev.repeat_interval),
+            repeat_until: None,
+            repeat_count: None,
+            byday: Vec::new(),
+            category: String::new(),
+            reminders: Vec::new(),
+            exdates: Vec::new(),
+            rdates: Vec::new(),
+        };
+        store.delete_event(&ev.id).unwrap();
+        let restored = store.restore_event(snap).unwrap();
+        assert_eq!(restored.id, ev.id);
+        assert!(store.get_event(&ev.id).is_ok());
     }
 
     #[test]

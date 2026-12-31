@@ -99,12 +99,62 @@ pub struct AiPlan {
     pub review: String,
     pub authorized: bool,
     pub rounds: u32,
+    /// 严格选项选择的结果：create / update / move / delete
+    #[serde(default)]
+    pub choice: String,
 }
 
 /// AI 智能增强执行计划后的结果消息
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiApplyResult {
+    #[serde(default)]
     pub messages: Vec<String>,
+    /// 本次操作留痕的记录 id，可用于撤回
+    #[serde(default)]
+    pub history_id: String,
+}
+
+/// AI 智能增强操作留痕：一条执行记录，带撤回所需的快照数据
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AiHistoryEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub undoable: bool,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub undo_note: String,
+    /// 撤回数据（内部 JSON 字符串：新建 ids、修改前 / 删除前事件快照）
+    #[serde(default)]
+    pub undo_data: String,
+}
+
+/// ai-history.json 的文件结构
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AiHistoryFile {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub entries: Vec<AiHistoryEntry>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -181,7 +231,7 @@ pub struct EventFile {
     pub events: Vec<Event>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EventInput {
     #[serde(default)]
     pub id: Option<String>,

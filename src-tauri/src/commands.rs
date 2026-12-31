@@ -451,23 +451,131 @@ pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -
         let system = build_plan_system_prompt(chrono::Local::now(), &categories, &events.join("\n"));
         (ai, system)
     };
-    let plan = tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
-        .await
-        .map_err(|e| format!("AI 智能增强调用失败: {e}"))??;
+    let plan = tauri::async_runtime::spawn_blocking(move || -> Result<AiPlan, String> {
+        // 先严格选型：只允许 create / update / move / delete 之一
+        let options = [
+            ("create", "新建事件"),
+            ("update", "修改事件"),
+            ("move", "移动日期/时间"),
+            ("delete", "删除事件"),
+        ];
+        let question = format!("用户需求：{instruction}\n请判断这条需求属于哪一类日程操作。");
+        let (choice, _) = crate::ai::run_choose(&ai, &question, &options)?;
+        let system = format!(
+            "{system}\n本次只允许使用 {choice} 操作：计划里只能出现 {choice} 开头的操作，不要使用其他操作。"
+        );
+        let allowed_op = choice.clone();
+        let mut plan = crate::ai::run_plan_checked(&ai, &system, &instruction, |p| {
+            let ops = crate::dsl::parse_plan(p)?;
+            for op in &ops {
+                let ok = match (allowed_op.as_str(), op) {
+                    ("create", crate::dsl::DslOp::Create(_)) => true,
+                    ("update", crate::dsl::DslOp::Update(_)) => true,
+                    ("move", crate::dsl::DslOp::Move(_)) => true,
+                    ("delete", crate::dsl::DslOp::Delete(_)) => true,
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!("本次只允许使用 {allowed_op} 操作"));
+                }
+            }
+            Ok(())
+        })?;
+        plan.choice = choice;
+        Ok(plan)
+    })
+    .await
+    .map_err(|e| format!("AI 智能增强调用失败: {e}"))??;
     Ok(plan)
 }
 
 #[tauri::command]
-pub fn ai_apply_calendar(app: AppHandle, state: State<'_, AppState>, plan: String) -> Result<AiApplyResult, String> {
-    if plan.trim().is_empty() {
+pub fn ai_apply_calendar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instruction: String,
+    plan: AiPlan,
+) -> Result<AiApplyResult, String> {
+    if plan.plan.trim().is_empty() {
         return Err("没有可执行的计划".into());
     }
-    let messages = {
+    let instruction_short: String = instruction.trim().chars().take(500).collect();
+    let (messages, history_id) = {
         let mut store = lock_store(&state)?;
-        crate::dsl::apply_plan(&mut store, &plan)?
+        let (messages, undo) = crate::dsl::apply_plan(&mut store, &plan.plan)?;
+        let undo_data = serde_json::to_string(&undo).map_err(|e| format!("保存撤回数据失败: {e}"))?;
+        let now = chrono::Local::now();
+        let id = format!("h-{}", now.timestamp_millis());
+        let entry = AiHistoryEntry {
+            id: id.clone(),
+            at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+            instruction: instruction_short,
+            mode: plan.mode.clone(),
+            plan: plan.plan.clone(),
+            review: plan.review.clone(),
+            authorized: plan.authorized,
+            rounds: plan.rounds,
+            choice: plan.choice.clone(),
+            messages: messages.clone(),
+            undoable: !undo.is_empty(),
+            undone: false,
+            undo_note: String::new(),
+            undo_data,
+        };
+        store.add_ai_history(entry)?;
+        (messages, id)
     };
     refresh_events(&app);
-    Ok(AiApplyResult { messages })
+    Ok(AiApplyResult { messages, history_id })
+}
+
+#[tauri::command]
+pub fn ai_history_list(state: State<'_, AppState>) -> Result<Vec<AiHistoryEntry>, String> {
+    let store = lock_store(&state)?;
+    Ok(store.list_ai_history())
+}
+
+#[tauri::command]
+pub fn ai_history_undo(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let message = {
+        let mut store = lock_store(&state)?;
+        let entry = store
+            .list_ai_history()
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "找不到这条操作记录".to_string())?;
+        if entry.undone {
+            return Ok("这条记录已经撤回过了".into());
+        }
+        if !entry.undoable {
+            return Err("这条记录不支持撤回".into());
+        }
+        let undo: crate::dsl::UndoData =
+            serde_json::from_str(&entry.undo_data).map_err(|_| "这条记录的撤回数据已损坏".to_string())?;
+        let created_ids: std::collections::BTreeSet<String> = undo.created.iter().cloned().collect();
+        let mut count = 0usize;
+        for created_id in &undo.created {
+            if store.get_event(created_id).is_ok() {
+                store.delete_event(created_id)?;
+                count += 1;
+            }
+        }
+        // 修改 / 删除前的快照按倒序还原（同一事件多次修改时，最后还原到最早的快照）
+        for snap in undo.before.iter().rev().chain(undo.deleted.iter().rev()) {
+            if let Some(sid) = snap.id.as_deref() {
+                if created_ids.contains(sid) {
+                    continue;
+                }
+            }
+            store.restore_event(snap.clone())?;
+            count += 1;
+        }
+        let msg = format!("已撤回 {count} 项操作");
+        store.mark_ai_history_undone(&id, &msg)?;
+        msg
+    };
+    refresh_events(&app);
+    Ok(message)
 }
 
 #[tauri::command]
