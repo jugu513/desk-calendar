@@ -1,0 +1,366 @@
+use crate::holidays;
+use crate::install;
+use crate::models::*;
+use crate::paths;
+use crate::state::AppState;
+use crate::store::Store;
+use crate::tray;
+use crate::windows;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+fn lock_store<'a>(state: &'a State<'_, AppState>) -> Result<std::sync::MutexGuard<'a, Store>, String> {
+    state.store.lock().map_err(|_| "数据被占用，请重试".to_string())
+}
+
+fn refresh_events(app: &AppHandle) {
+    let _ = tray::rebuild(app);
+    let _ = app.emit("events-changed", ());
+}
+
+#[tauri::command]
+pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let store = lock_store(&state)?;
+    let holidays = holidays::ensure_holidays(&store.data_dir);
+    Ok(Bootstrap {
+        settings: store.settings.clone(),
+        holidays,
+        paths: store.paths_info(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        event_count: store.events_file.events.len(),
+    })
+}
+
+#[tauri::command]
+pub fn list_events(state: State<'_, AppState>) -> Result<Vec<Event>, String> {
+    let store = lock_store(&state)?;
+    Ok(store.list_events())
+}
+
+#[tauri::command]
+pub fn get_event(state: State<'_, AppState>, id: String) -> Result<Event, String> {
+    let store = lock_store(&state)?;
+    store.get_event(&id)
+}
+
+#[tauri::command]
+pub fn save_event(app: AppHandle, state: State<'_, AppState>, input: EventInput) -> Result<Event, String> {
+    let saved = {
+        let mut store = lock_store(&state)?;
+        store.save_event(input)?
+    };
+    refresh_events(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn delete_event(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    {
+        let mut store = lock_store(&state)?;
+        store.delete_event(&id)?;
+    }
+    refresh_events(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_occurrences(state: State<'_, AppState>, from: String, to: String) -> Result<Vec<Occurrence>, String> {
+    let store = lock_store(&state)?;
+    store.occurrences_in_range(&from, &to)
+}
+
+#[tauri::command]
+pub fn search_events(state: State<'_, AppState>, query: String) -> Result<Vec<Event>, String> {
+    let store = lock_store(&state)?;
+    Ok(store.search_events(&query))
+}
+
+#[tauri::command]
+pub fn get_holidays(app: AppHandle, state: State<'_, AppState>) -> Result<HolidaysFile, String> {
+    let h = {
+        let store = lock_store(&state)?;
+        holidays::ensure_holidays(&store.data_dir)
+    };
+    let _ = app.emit("holidays-changed", &h);
+    Ok(h)
+}
+
+pub fn show_calendar_internal(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    windows::create_calendar_window(app)?;
+    {
+        let mut store = lock_store(&state)?;
+        store.set_calendar_visible(true)?;
+    }
+    let _ = tray::rebuild(app);
+    let _ = app.emit("calendar-visibility", true);
+    Ok(true)
+}
+
+pub fn hide_calendar_internal(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    windows::hide_calendar(app);
+    {
+        let mut store = lock_store(&state)?;
+        store.set_calendar_visible(false)?;
+    }
+    let _ = tray::rebuild(app);
+    let _ = app.emit("calendar-visibility", false);
+    Ok(false)
+}
+
+pub fn toggle_calendar_internal(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let wanted = {
+        let store = lock_store(&state)?;
+        store.settings.calendar_visible
+    };
+    let actually_visible = app
+        .get_webview_window("calendar")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if wanted && actually_visible {
+        hide_calendar_internal(app)
+    } else {
+        show_calendar_internal(app)
+    }
+}
+
+#[tauri::command]
+pub fn toggle_calendar(app: AppHandle) -> Result<bool, String> {
+    toggle_calendar_internal(&app)
+}
+
+#[tauri::command]
+pub fn show_calendar(app: AppHandle) -> Result<bool, String> {
+    show_calendar_internal(&app)
+}
+
+#[tauri::command]
+pub fn hide_calendar(app: AppHandle) -> Result<bool, String> {
+    hide_calendar_internal(&app)
+}
+
+#[tauri::command]
+pub fn set_calendar_window_state(state: State<'_, AppState>, win_state: WindowState) -> Result<(), String> {
+    let mut store = lock_store(&state)?;
+    store.set_calendar_window_state(win_state)
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    let store = lock_store(&state)?;
+    Ok(store.settings.clone())
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
+    let (saved, old) = {
+        let mut store = lock_store(&state)?;
+        let old = store.settings.clone();
+        let saved = store.update_settings(settings)?;
+        (saved, old)
+    };
+    if old.autostart != saved.autostart {
+        let target = install::shortcut_target();
+        if let Err(e) = install::refresh_startup_shortcut(saved.autostart, &target) {
+            install::log_startup(&format!("更新启动快捷方式失败: {e}"));
+        }
+    }
+    if old.hotkey_toggle_calendar != saved.hotkey_toggle_calendar {
+        crate::register_hotkeys(&app, &saved);
+    }
+    let _ = tray::rebuild(&app);
+    let _ = app.emit("settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn get_hotkey_errors(state: State<'_, AppState>) -> Vec<String> {
+    state.hotkey_errors.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn set_data_dir(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<Settings, String> {
+    let saved = {
+        let mut store = lock_store(&state)?;
+        store.set_data_dir(&dir)?
+    };
+    refresh_events(&app);
+    let _ = app.emit("settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn data_usage(state: State<'_, AppState>) -> Result<DataUsage, String> {
+    let store = lock_store(&state)?;
+    Ok(store.data_usage())
+}
+
+#[tauri::command]
+pub fn backup_now(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let path = {
+        let mut store = lock_store(&state)?;
+        store.create_backup()?
+    };
+    let _ = app.emit("data-changed", ());
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn clear_backups(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut store = lock_store(&state)?;
+        store.clear_backups()?;
+    }
+    let _ = app.emit("data-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_webview_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    let _ = state;
+    let root = paths::webview_dir();
+    let mut freed = 0u64;
+    fn walk(dir: &Path, depth: usize, freed: &mut u64) {
+        if depth > 5 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if matches!(name.as_str(), "Cache" | "Code Cache" | "GPUCache" | "CacheStorage" | "ShaderCache") {
+                    *freed += crate::store::dir_size(&p);
+                    let _ = std::fs::remove_dir_all(&p);
+                } else {
+                    walk(&p, depth + 1, freed);
+                }
+            }
+        }
+    }
+    walk(&root, 0, &mut freed);
+    Ok(freed)
+}
+
+#[tauri::command]
+pub fn open_folder(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<(), String> {
+    let store = lock_store(&state)?;
+    let path = match kind.as_str() {
+        "data" => store.data_dir.clone(),
+        "backups" => store.backups_dir(),
+        "logs" => store.logs_dir(),
+        "webview" => paths::webview_dir(),
+        "documents" => paths::documents_dir(),
+        _ => store.data_dir.clone(),
+    };
+    drop(store);
+    std::fs::create_dir_all(&path).ok();
+    app.opener()
+        .open_path(path.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开文件夹失败: {e}"))
+}
+
+#[tauri::command]
+pub fn export_data(state: State<'_, AppState>) -> Result<String, String> {
+    let store = lock_store(&state)?;
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = paths::documents_dir().join(format!("桌面日程-导出-{ts}.zip"));
+    let path = store.export_zip(&dest)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn export_ics(state: State<'_, AppState>) -> Result<String, String> {
+    let store = lock_store(&state)?;
+    let text = store.export_ics_text();
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = paths::documents_dir().join(format!("桌面日程-{ts}.ics"));
+    crate::store::write_atomic(&dest, text.as_bytes())?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn import_path(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<ImportResult, String> {
+    let result = {
+        let mut store = lock_store(&state)?;
+        store.import_path(Path::new(&path))?
+    };
+    refresh_events(&app);
+    let _ = app.emit("data-changed", ());
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    let u = url.trim();
+    if !(u.starts_with("https://") || u.starts_with("http://")) {
+        return Err("只支持打开 http/https 链接".into());
+    }
+    app.opener()
+        .open_url(u.to_string(), None::<&str>)
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+pub fn quit_internal(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    let _ = app.emit("flush-save", ());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    app.exit(0);
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    quit_internal(&app);
+}
+
+#[tauri::command]
+pub fn open_settings(app: AppHandle) -> Result<(), String> {
+    windows::create_settings_window(&app)
+}
+
+#[tauri::command]
+pub fn open_manager(app: AppHandle, action: Option<serde_json::Value>) -> Result<(), String> {
+    windows::create_manager_window(&app, action)
+}
+
+#[tauri::command]
+pub fn take_manager_action(state: State<'_, AppState>) -> Option<serde_json::Value> {
+    state.pending_manager_action.lock().unwrap().take()
+}
+
+#[tauri::command]
+pub fn take_settings_tab(state: State<'_, AppState>) -> Option<String> {
+    state.pending_settings_tab.lock().unwrap().take()
+}
+
+#[tauri::command]
+pub fn window_ready(app: AppHandle, label: String) {
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.show();
+        let state = app.state::<AppState>();
+        let mut focus = state.focus_on_ready.lock().unwrap();
+        if focus.as_deref() == Some(label.as_str()) {
+            let _ = win.set_focus();
+            *focus = None;
+        }
+    }
+}
+
+#[tauri::command]
+pub fn uninstall_app(app: AppHandle, state: State<'_, AppState>, delete_data: bool) -> Result<(), String> {
+    let data_dir = {
+        let store = lock_store(&state)?;
+        store.data_dir.clone()
+    };
+    install::uninstall(delete_data, &data_dir)?;
+    state.quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}

@@ -1,0 +1,148 @@
+export function escapeHtml(s: string): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function $(sel: string, root: ParentNode = document): HTMLElement {
+  const el = root.querySelector(sel);
+  if (!el) throw new Error(`missing element: ${sel}`);
+  return el as HTMLElement;
+}
+
+export function $all(sel: string, root: ParentNode = document): HTMLElement[] {
+  return Array.from(root.querySelectorAll(sel)) as HTMLElement[];
+}
+
+export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): (...args: A) => void {
+  let timer: number | undefined;
+  return (...args: A) => {
+    if (timer) window.clearTimeout(timer);
+    timer = window.setTimeout(() => fn(...args), ms);
+  };
+}
+
+let toastTimer: number | undefined;
+export function toast(message: string, ms = 2400): void {
+  let node = document.getElementById("app-toast");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "app-toast";
+    document.body.appendChild(node);
+  }
+  node.textContent = message;
+  node.classList.add("show");
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
+}
+
+export function modalConfirm(opts: { title: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }): Promise<boolean> {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    wrap.innerHTML = `
+      <div class="modal-box" role="dialog" aria-modal="true">
+        <h3>${escapeHtml(opts.title)}</h3>
+        <p>${escapeHtml(opts.message)}</p>
+        <div class="modal-actions">
+          <button class="btn" data-v="0">${escapeHtml(opts.cancelText || "取消")}</button>
+          <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-v="1">${escapeHtml(opts.confirmText || "确定")}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const done = (v: boolean) => {
+      wrap.remove();
+      resolve(v);
+    };
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap) done(false);
+      const v = t.closest("[data-v]")?.getAttribute("data-v");
+      if (v === "0") done(false);
+      if (v === "1") done(true);
+    });
+    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
+  });
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export const REMIND_LABELS: Record<string, string> = {
+  none: "不提醒",
+  at: "事件开始时",
+  "5": "提前 5 分钟",
+  "15": "提前 15 分钟",
+  "30": "提前 30 分钟",
+  "60": "提前 1 小时",
+  "1440": "提前 1 天",
+};
+
+export const REPEAT_LABELS: Record<string, string> = {
+  none: "不重复",
+  daily: "每天",
+  weekly: "每周",
+  monthly: "每月",
+  yearly: "每年",
+};
+
+export function repeatLabel(ev: { repeat: string; repeat_interval: number; repeat_until?: string | null }): string {
+  if (!ev.repeat || ev.repeat === "none") return "";
+  const unit = ev.repeat === "daily" ? "天" : ev.repeat === "weekly" ? "周" : ev.repeat === "monthly" ? "个月" : "年";
+  const n = Math.max(1, ev.repeat_interval || 1);
+  let text = n > 1 ? `每 ${n} ${unit}` : REPEAT_LABELS[ev.repeat] || "";
+  if (ev.repeat_until) text += `，至 ${ev.repeat_until}`;
+  return text;
+}
+
+export function iconSvg(name: string, size = 16): string {
+  const paths: Record<string, string> = {
+    calendar: '<rect x="2" y="3" width="12" height="11" rx="1.6"/><path d="M2 6.5h12M5.5 1.8v2.4M10.5 1.8v2.4"/>',
+    list: '<path d="M5 4h9M5 8h9M5 12h9"/><circle cx="2.4" cy="4" r=".8"/><circle cx="2.4" cy="8" r=".8"/><circle cx="2.4" cy="12" r=".8"/>',
+    plus: '<path d="M8 3v10M3 8h10"/>',
+    search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
+    gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/>',
+    trash: '<path d="M2.5 4.5h11M6 4.5V2.8h4v1.7M4 4.5l.7 9h6.6l.7-9"/>',
+    edit: '<path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5Z"/>',
+    close: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+    left: '<path d="M10 3L5 8l5 5"/>',
+    right: '<path d="M6 3l5 5-5 5"/>',
+    bell: '<path d="M4 11.5V7a4 4 0 018 0v4.5l1.2 1.5H2.8L4 11.5Z"/><path d="M6.6 13.5a1.6 1.6 0 002.8 0"/>',
+    repeat: '<path d="M3 6.5A3 3 0 016 3.5h7M11 1.5l2 2-2 2M13 9.5a3 3 0 01-3 3H3M5 14.5l-2-2 2-2"/>',
+    folder: '<path d="M1.8 4.2h4.4l1.2 1.5h6.8v7.5H1.8V4.2Z"/>',
+    clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>',
+    external: '<path d="M9 2.5h4.5V7M13.5 2.5L7 9M11 9.5v3.5H3V5h3.5"/>',
+  };
+  return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ""}</svg>`;
+}
+
+export function weekdayName(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const idx = (new Date(y, m - 1, d).getDay() + 6) % 7;
+  return ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][idx];
+}
+
+export function monthDayLabel(dateStr: string): string {
+  const [, m, d] = dateStr.split("-").map(Number);
+  return `${m} 月 ${d} 日`;
+}
+
+export function shortMonthDay(dateStr: string): string {
+  const [, m, d] = dateStr.split("-").map(Number);
+  return `${m}/${d}`;
+}
