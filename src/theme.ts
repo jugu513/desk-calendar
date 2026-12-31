@@ -67,3 +67,9 @@ export function colorVars(key: string, theme: string): { dot: string; soft: stri
   const def = eventColor(key);
   return resolvedTheme(theme) === "dark" ? def.dark : def.light;
 }
+
+/** 事件有有效分类时用分类颜色，否则用事件自己的颜色 */
+export function eventColorKey(ev: { color: string; category?: string }, categories: { name: string; color: string }[]): string {
+  const cat = ev.category ? categories.find((c) => c.name === ev.category) : undefined;
+  return cat ? cat.color : ev.color;
+}

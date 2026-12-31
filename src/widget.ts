@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { isTauri } from "./env";
 import { lunarFullLabel, lunarInfo, type LunarKind } from "./lunar";
 import { localDateStr, weekdayIndexMon } from "./recurrence";
-import { applyAppTheme, colorVars } from "./theme";
+import { applyAppTheme, colorVars, eventColorKey } from "./theme";
 import type { HolidaysFile, Occurrence, Settings } from "./types";
 import { $, debounce, escapeHtml, iconSvg, monthDayLabel, weekdayName } from "./ui";
 import { currentRect, onMoved, onResized, startResize, toWindowState, windowReady, type ResizeDir } from "./win";
@@ -109,7 +109,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     const items = selOccs.length
       ? selOccs
           .map((o) => {
-            const col = colorVars(o.color, settings!.theme);
+            const col = colorVars(eventColorKey(o, settings!.categories || []), settings!.theme);
             const time = o.all_day ? "全天" : o.start_time;
             return `<button class="w-occ" data-event="${escapeHtml(o.event_id)}" data-date="${o.date}" title="${escapeHtml(o.title)}">
               <span class="occ-dot" style="background:${col.dot}"></span>
@@ -142,7 +142,8 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
         const occs = map[c.date] || [];
         const colors: string[] = [];
         for (const o of occs) {
-          if (!colors.includes(o.color) && colors.length < 3) colors.push(o.color);
+          const key = eventColorKey(o, settings!.categories || []);
+          if (!colors.includes(key) && colors.length < 3) colors.push(key);
         }
         const dots = colors
           .map((col) => `<span class="w-dot" style="background:${colorVars(col, settings!.theme).dot}"></span>`)

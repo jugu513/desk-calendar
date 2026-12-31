@@ -15,12 +15,15 @@ export const OTHER_WORKS: { name: string; url: string }[] = [
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
     version: "0.1.0",
-    date: "2026-12-31",
+    date: "2027-01-01",
     items: [
       "桌面月历挂件：无边框、透明、置顶、可拖动缩放，记住位置和大小",
-      "事件管理：标题、日期、时间、全天、备注、颜色、提醒、重复",
+      "事件管理：标题、日期、时间、全天、备注、颜色、分类、提醒、重复",
+      "重复事件可只改 / 只删某一次；支持多个提醒和错过提醒汇总",
+      "事件分类：最多 12 个，按分类筛选，挂件和月历按分类颜色显示",
+      "AI 新建：一句话解析成事件表单，默认内置免费模型，可换自己的接口",
       "农历、节气、节日显示，法定节假日从数据目录的 holidays.json 读取",
-      "ICS 导入导出，支持基础重复规则（FREQ / INTERVAL / BYDAY / COUNT / UNTIL）",
+      "ICS 导入导出，支持 EXDATE、RDATE、带序数 BYDAY、时区和多个提醒",
       "托盘菜单、全局热键、开机自启、每日备份、导出导入、主题切换",
     ],
   },

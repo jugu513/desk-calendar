@@ -1,3 +1,4 @@
+mod ai;
 mod commands;
 mod holidays;
 mod ics;
@@ -116,6 +117,7 @@ pub fn run() {
             commands::window_ready,
             commands::quit_app,
             commands::uninstall_app,
+            commands::parse_event_nl,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

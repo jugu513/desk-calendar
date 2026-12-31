@@ -1,11 +1,21 @@
 import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, GITHUB_REPO, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
 import { applyAppTheme, colorVars, EVENT_COLORS } from "./theme";
-import type { DataUsage, Settings } from "./types";
+import type { Category, DataUsage, Settings } from "./types";
 import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
-type Tab = "general" | "appearance" | "data" | "about";
+type Tab = "general" | "appearance" | "categories" | "ai" | "data" | "about";
+
+const TABS: Tab[] = ["general", "appearance", "categories", "ai", "data", "about"];
+
+function isTab(v: string | null | undefined): v is Tab {
+  return !!v && (TABS as string[]).includes(v);
+}
+
+function cloneCategories(list: Category[] | undefined): Category[] {
+  return (list || []).map((c) => ({ name: c.name, color: c.color }));
+}
 
 function compareVersion(a: string, b: string): number {
   const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
@@ -36,6 +46,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   let tab: Tab = "general";
   let usage: DataUsage | null = null;
   let hotkeyErrors: string[] = [];
+  let catDraft: Category[] = [];
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -44,6 +55,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <nav class="tabs">
           <button class="tab" data-tab="general">通用</button>
           <button class="tab" data-tab="appearance">外观</button>
+          <button class="tab" data-tab="categories">分类</button>
+          <button class="tab" data-tab="ai">AI</button>
           <button class="tab" data-tab="data">数据</button>
           <button class="tab" data-tab="about">关于</button>
         </nav>
@@ -58,8 +71,61 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     root.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", (el as HTMLElement).dataset.tab === tab));
     if (tab === "general") renderGeneral();
     else if (tab === "appearance") renderAppearance();
+    else if (tab === "categories") renderCategories();
+    else if (tab === "ai") renderAi();
     else if (tab === "data") renderData();
     else renderAbout();
+  }
+
+  function renderCategories(): void {
+    const s = settings!;
+    body.innerHTML = `
+      <section class="card">
+        <h2>事件分类</h2>
+        <p class="card-text">事件可以归到某个分类，挂件打点、事件列表和月历按分类颜色显示。最多 12 个分类；删除或改名后，原来归到这个分类的事件会变成未分类。</p>
+        <div class="cat-list">
+          ${
+            catDraft.length
+              ? catDraft
+                  .map(
+                    (c, i) => `<div class="cat-row" data-idx="${i}">
+                      <i class="cat-dot" style="background:${colorVars(c.color, s.theme).dot}"></i>
+                      <input type="text" class="cat-name" data-idx="${i}" maxlength="20" placeholder="分类名称" value="${escapeHtml(c.name)}" />
+                      <select class="cat-color" data-idx="${i}">
+                        ${EVENT_COLORS.map((ec) => `<option value="${ec.key}" ${ec.key === c.color ? "selected" : ""}>${ec.name}</option>`).join("")}
+                      </select>
+                      <button class="btn btn-sm btn-ghost" data-act="del-cat" data-idx="${i}">删除</button>
+                    </div>`,
+                  )
+                  .join("")
+              : `<div class="muted-line">还没有分类，点下面的按钮添加。</div>`
+          }
+        </div>
+        <div class="btn-row">
+          <button class="btn" data-act="add-cat" ${catDraft.length >= 12 ? "disabled" : ""}>添加分类</button>
+          <button class="btn btn-primary" data-act="save-cats">保存分类</button>
+        </div>
+      </section>`;
+  }
+
+  function renderAi(): void {
+    const ai = settings!.ai || { enabled: true, base_url: "", model: "", api_key: "" };
+    body.innerHTML = `
+      <section class="card">
+        <h2>AI</h2>
+        <p class="card-text">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <div class="row">
+          <div class="row-main"><div class="row-title">启用 AI</div><div class="row-desc">关闭后管理窗口的「AI 新建」会提示先到设置里打开。</div></div>
+          <label class="switch"><input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /><span></span></label>
+        </div>
+        <div class="ai-form">
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
+        </div>
+        <p class="card-text">AI 只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会自动去掉。</p>
+        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存 AI 设置</button></div>
+      </section>`;
   }
 
   function renderGeneral(): void {
@@ -251,9 +317,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const t = e.target as HTMLElement;
     const tabBtn = t.closest(".tab") as HTMLElement | null;
     if (tabBtn?.dataset.tab) {
-      const next = tabBtn.dataset.tab as Tab;
-      if (next === "general" || next === "appearance" || next === "data" || next === "about") {
+      const next = tabBtn.dataset.tab;
+      if (isTab(next)) {
         tab = next;
+        if (tab === "categories") catDraft = cloneCategories(settings?.categories);
         render();
         return;
       }
@@ -293,6 +360,73 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
             hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
             render();
             toast(hotkeyErrors.length ? "热键格式或注册有问题，请看下方提示" : "热键已保存");
+          })
+          .catch((err) => toast(String(err)));
+        break;
+      }
+      case "add-cat": {
+        if (catDraft.length >= 12) {
+          toast("分类最多 12 个");
+          return;
+        }
+        const used = new Set(catDraft.map((c) => c.color));
+        const pick = EVENT_COLORS.find((c) => !used.has(c.key))?.key || EVENT_COLORS[catDraft.length % EVENT_COLORS.length].key;
+        catDraft.push({ name: "", color: pick });
+        renderCategories();
+        break;
+      }
+      case "del-cat": {
+        const idx = Number(actEl?.dataset.idx);
+        if (Number.isInteger(idx) && idx >= 0 && idx < catDraft.length) {
+          catDraft.splice(idx, 1);
+          renderCategories();
+        }
+        break;
+      }
+      case "save-cats": {
+        const cleaned: Category[] = [];
+        for (const c of catDraft) {
+          const name = c.name.trim();
+          if (!name) {
+            toast("分类名称不能为空");
+            return;
+          }
+          if (name.length > 20) {
+            toast("分类名称太长（最多 20 字）");
+            return;
+          }
+          if (cleaned.some((x) => x.name === name)) {
+            toast(`分类名称重复：${name}`);
+            return;
+          }
+          cleaned.push({ name, color: c.color });
+        }
+        void api
+          .saveSettings({ ...s, categories: cleaned })
+          .then((saved) => {
+            settings = saved;
+            catDraft = cloneCategories(saved.categories);
+            render();
+            toast("分类已保存");
+          })
+          .catch((err) => toast(String(err)));
+        break;
+      }
+      case "save-ai": {
+        const enabled = (body.querySelector("#ai-enabled") as HTMLInputElement)?.checked ?? true;
+        const base_url = (body.querySelector("#ai-base") as HTMLInputElement)?.value.trim() || "";
+        const model = (body.querySelector("#ai-model") as HTMLInputElement)?.value.trim() || "";
+        const api_key = (body.querySelector("#ai-key") as HTMLInputElement)?.value.trim() || "";
+        if (base_url && !/^https?:\/\//.test(base_url)) {
+          toast("AI 接口地址要以 http:// 或 https:// 开头");
+          return;
+        }
+        void api
+          .saveSettings({ ...s, ai: { enabled, base_url, model, api_key } })
+          .then((saved) => {
+            settings = saved;
+            render();
+            toast("AI 设置已保存");
           })
           .catch((err) => toast(String(err)));
         break;
@@ -473,13 +607,36 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     }
   });
 
+  body.addEventListener("input", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.classList.contains("cat-name")) {
+      const idx = Number((t as HTMLInputElement).dataset.idx);
+      if (Number.isInteger(idx) && idx >= 0 && idx < catDraft.length) {
+        catDraft[idx].name = (t as HTMLInputElement).value;
+      }
+    }
+  });
+
+  body.addEventListener("change", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.classList.contains("cat-color")) {
+      const idx = Number((t as HTMLSelectElement).dataset.idx);
+      if (Number.isInteger(idx) && idx >= 0 && idx < catDraft.length) {
+        catDraft[idx].color = (t as HTMLSelectElement).value;
+        renderCategories();
+      }
+    }
+  });
+
   await onEvent("settings-changed", (s: Settings) => {
     settings = s;
+    if (tab === "categories") catDraft = cloneCategories(s.categories);
     render();
   });
   await onEvent("switch-settings-tab", (t: Tab) => {
-    if (t === "general" || t === "appearance" || t === "data" || t === "about") {
+    if (isTab(t)) {
       tab = t;
+      if (tab === "categories" && settings) catDraft = cloneCategories(settings.categories);
       render();
     }
   });
@@ -489,10 +646,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   const boot = await api.bootstrap();
   settings = boot.settings;
+  catDraft = cloneCategories(settings.categories);
   hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
   const pendingTab = await api.takeSettingsTab().catch(() => null);
-  if (pendingTab === "general" || pendingTab === "appearance" || pendingTab === "data" || pendingTab === "about") {
+  if (isTab(pendingTab)) {
     tab = pendingTab;
+    if (tab === "categories") catDraft = cloneCategories(settings.categories);
   }
   applyAppTheme(settings.theme);
   render();

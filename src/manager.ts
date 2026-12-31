@@ -1,14 +1,19 @@
 import { api, onEvent } from "./api";
 import { lunarFullLabel, lunarInfo, type LunarKind } from "./lunar";
 import { addDaysStr, localDateStr, parseDateStr, weekdayIndexMon, WEEKDAY_CODES } from "./recurrence";
-import { applyAppTheme, colorVars, EVENT_COLORS } from "./theme";
-import type { EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, Settings } from "./types";
+import { applyAppTheme, colorVars, eventColorKey, EVENT_COLORS } from "./theme";
+import type { EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, ParsedEvent, Settings } from "./types";
 import {
   $,
   escapeHtml,
+  eventReminders,
   iconSvg,
+  legacyRemindFromOffsets,
   monthDayLabel,
-  REMIND_LABELS,
+  nearestRemindPreset,
+  REMIND_PRESETS,
+  reminderLabel,
+  remindersLabel,
   repeatLabel,
   REPEAT_LABELS,
   toast,
@@ -36,6 +41,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   let selectedDate = localDateStr(new Date());
   let monthOcc: Occurrence[] = [];
   let upcoming: Occurrence[] = [];
+  let categoryFilter = "";
 
   root.innerHTML = `
     <div class="app-shell">
@@ -47,6 +53,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         </nav>
         <div class="side-foot">
           <button class="btn btn-primary btn-block" data-act="new-event">${iconSvg("plus", 14)} 新建事件</button>
+          <button class="btn btn-block" data-act="ai-new">${iconSvg("ai", 14)} AI 新建</button>
           <button class="btn btn-block" data-act="show-widget">${iconSvg("calendar", 14)} 显示日历挂件</button>
           <button class="btn btn-block" data-act="settings">${iconSvg("gear", 14)} 设置</button>
         </div>
@@ -55,6 +62,44 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     </div>`;
 
   const content = $("#content", root);
+
+  function categories(): Settings["categories"] {
+    return settings?.categories || [];
+  }
+
+  function knownCategory(name: string): string {
+    return categories().some((c) => c.name === name) ? name : "";
+  }
+
+  function matchesCategoryFilter(ev: { category?: string }): boolean {
+    if (!categoryFilter) return true;
+    const cat = knownCategory(ev.category || "");
+    if (categoryFilter === "__none__") return !cat;
+    return cat === categoryFilter;
+  }
+
+  function eventToInput(ev: EventItem): EventInput {
+    return {
+      id: ev.id,
+      title: ev.title,
+      date: ev.date,
+      all_day: ev.all_day,
+      start_time: ev.start_time,
+      end_time: ev.end_time,
+      notes: ev.notes,
+      color: ev.color,
+      remind: ev.remind,
+      reminders: eventReminders(ev),
+      repeat: ev.repeat,
+      repeat_interval: ev.repeat_interval,
+      repeat_until: ev.repeat_until,
+      repeat_count: ev.repeat_count,
+      byday: ev.byday || [],
+      category: ev.category || "",
+      exdates: ev.exdates || [],
+      rdates: ev.rdates || [],
+    };
+  }
 
   function setTab(t: Tab): void {
     tab = t;
@@ -123,11 +168,14 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const dayHtml = selOccs.length
       ? selOccs
           .map((o) => {
-            const c = colorVars(o.color, theme);
+            const c = colorVars(eventColorKey(o, categories()), theme);
             const time = o.all_day ? "全天" : `${o.start_time}${o.end_time ? " - " + o.end_time : ""}`;
             const badges: string[] = [];
             if (o.repeat && o.repeat !== "none") badges.push(`<span class="pill">${iconSvg("repeat", 11)} ${escapeHtml(repeatLabel({ repeat: o.repeat, repeat_interval: 1 }))}</span>`);
-            if (o.remind && o.remind !== "none") badges.push(`<span class="pill muted">${iconSvg("bell", 11)} ${escapeHtml(REMIND_LABELS[o.remind] || o.remind)}</span>`);
+            const rl = remindersLabel(o);
+            if (rl) badges.push(`<span class="pill muted">${iconSvg("bell", 11)} ${escapeHtml(rl)}</span>`);
+            const cat = knownCategory(o.category || "");
+            if (cat) badges.push(`<span class="pill muted">${escapeHtml(cat)}</span>`);
             return `<article class="day-item" data-id="${escapeHtml(o.event_id)}">
               <span class="ev-dot" style="background:${c.dot}"></span>
               <div class="day-main">
@@ -136,8 +184,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 ${o.notes ? `<div class="day-notes">${escapeHtml(o.notes)}</div>` : ""}
               </div>
               <div class="ev-actions">
-                <button class="icon-btn" data-act="edit" data-id="${escapeHtml(o.event_id)}" title="编辑">${iconSvg("edit", 14)}</button>
-                <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(o.event_id)}" title="删除">${iconSvg("trash", 14)}</button>
+                <button class="icon-btn" data-act="edit" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="编辑">${iconSvg("edit", 14)}</button>
+                <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="删除">${iconSvg("trash", 14)}</button>
               </div>
             </article>`;
           })
@@ -182,7 +230,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       const evHtml = occs
         .slice(0, 2)
         .map((o) => {
-          const c = colorVars(o.color, theme);
+          const c = colorVars(eventColorKey(o, categories()), theme);
           const time = o.all_day ? "" : o.start_time + " ";
           return `<span class="cal-ev" style="background:${c.soft};color:${c.ink}"><i style="background:${c.dot}"></i>${escapeHtml(time + o.title)}</span>`;
         })
@@ -222,8 +270,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               <div class="up-date">${escapeHtml(label)}</div>
               ${g.items
                 .map((o) => {
-                  const c = colorVars(o.color, theme);
-                  return `<button class="up-item" data-act="edit" data-id="${escapeHtml(o.event_id)}">
+                  const c = colorVars(eventColorKey(o, categories()), theme);
+                  return `<button class="up-item" data-act="edit" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}">
                     <span class="occ-dot" style="background:${c.dot}"></span>
                     <span class="up-time">${escapeHtml(o.all_day ? "全天" : o.start_time)}</span>
                     <span class="up-title">${escapeHtml(o.title)}</span>
@@ -261,18 +309,27 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       </div>`;
   }
 
+  function visibleEvents(): EventItem[] {
+    const base = query.trim() ? searchResults : events;
+    return base.filter((ev) => matchesCategoryFilter(ev));
+  }
+
   function eventListHtml(): string {
-    const list = query.trim() ? searchResults : events;
+    const list = visibleEvents();
     if (!list.length) {
-      return `<div class="empty"><div class="empty-title">${query.trim() ? "没有找到事件" : "还没有事件"}</div><div class="empty-sub">${query.trim() ? "换个关键词试试。" : "点右上角「新建事件」，或者在日历上双击某一天。"}</div></div>`;
+      return `<div class="empty"><div class="empty-title">${query.trim() || categoryFilter ? "没有找到事件" : "还没有事件"}</div><div class="empty-sub">${query.trim() || categoryFilter ? "换个关键词或分类试试。" : "点右上角「新建事件」，或者在日历上双击某一天。"}</div></div>`;
     }
     return list
       .map((ev) => {
-        const c = colorVars(ev.color, settings!.theme);
+        const theme = settings!.theme;
+        const c = colorVars(eventColorKey(ev, categories()), theme);
         const time = ev.all_day ? "全天" : `${ev.start_time}${ev.end_time ? " - " + ev.end_time : ""}`;
         const badges: string[] = [];
+        const cat = knownCategory(ev.category || "");
+        if (cat) badges.push(`<span class="pill muted"><i class="pill-dot" style="background:${c.dot}"></i>${escapeHtml(cat)}</span>`);
         if (ev.repeat !== "none") badges.push(`<span class="pill">${iconSvg("repeat", 11)} ${escapeHtml(repeatLabel(ev))}</span>`);
-        if (ev.remind !== "none") badges.push(`<span class="pill muted">${iconSvg("bell", 11)} ${escapeHtml(REMIND_LABELS[ev.remind] || ev.remind)}</span>`);
+        const rl = remindersLabel(ev);
+        if (rl) badges.push(`<span class="pill muted">${iconSvg("bell", 11)} ${escapeHtml(rl)}</span>`);
         return `<article class="ev-item" data-id="${escapeHtml(ev.id)}">
           <span class="ev-dot" style="background:${c.dot}"></span>
           <div class="ev-main">
@@ -281,24 +338,46 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             ${ev.notes ? `<div class="ev-notes">${escapeHtml(ev.notes)}</div>` : ""}
           </div>
           <div class="ev-actions">
-            <button class="icon-btn" data-act="edit" data-id="${escapeHtml(ev.id)}" title="编辑">${iconSvg("edit", 14)}</button>
-            <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(ev.id)}" title="删除">${iconSvg("trash", 14)}</button>
+            <button class="icon-btn" data-act="edit" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="编辑">${iconSvg("edit", 14)}</button>
+            <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="删除">${iconSvg("trash", 14)}</button>
           </div>
         </article>`;
       })
       .join("");
   }
 
+  function filterChipsHtml(): string {
+    const theme = settings!.theme;
+    const chips: string[] = [
+      `<button class="filter-chip ${categoryFilter === "" ? "on" : ""}" data-cat="">全部</button>`,
+      `<button class="filter-chip ${categoryFilter === "__none__" ? "on" : ""}" data-cat="__none__">未分类</button>`,
+    ];
+    for (const c of categories()) {
+      chips.push(
+        `<button class="filter-chip ${categoryFilter === c.name ? "on" : ""}" data-cat="${escapeHtml(c.name)}"><i style="background:${colorVars(c.color, theme).dot}"></i>${escapeHtml(c.name)}</button>`,
+      );
+    }
+    return chips.join("");
+  }
+
+  function eventListSubtitle(): string {
+    const count = visibleEvents().length;
+    if (query.trim()) return `找到 ${count} 个事件`;
+    if (categoryFilter === "__none__") return `未分类 ${count} 个事件`;
+    if (categoryFilter) return `「${categoryFilter}」分类 ${count} 个事件`;
+    return `共 ${count} 个事件，全部保存在本机`;
+  }
+
   function renderEvents(): void {
-    const count = query.trim() ? searchResults.length : events.length;
     content.innerHTML = `
       <header class="topbar">
-        <div><h1>事件</h1><p class="sub">${query.trim() ? `找到 ${count} 个事件` : `共 ${count} 个事件，全部保存在本机`}</p></div>
+        <div><h1>事件</h1><p class="sub">${escapeHtml(eventListSubtitle())}</p></div>
         <div class="toolbar">
           <div class="search-box">${iconSvg("search", 14)}<input type="search" id="event-search" placeholder="搜索标题、备注、日期" value="${escapeHtml(query)}" /></div>
           <button class="btn btn-primary" data-act="new-event">${iconSvg("plus", 14)} 新建事件</button>
         </div>
       </header>
+      <div class="ev-filters">${filterChipsHtml()}</div>
       <div class="ev-list" id="ev-list">${eventListHtml()}</div>`;
   }
 
@@ -307,50 +386,87 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (!box) return;
     box.innerHTML = eventListHtml();
     const sub = root.querySelector(".topbar .sub");
-    if (sub) {
-      const count = query.trim() ? searchResults.length : events.length;
-      sub.textContent = query.trim() ? `找到 ${count} 个事件` : `共 ${count} 个事件，全部保存在本机`;
-    }
+    if (sub) sub.textContent = eventListSubtitle();
   }
 
-  function openEditor(existing?: EventItem, presetDate?: string): void {
+  function openEditor(existing?: EventItem, occurrenceDate?: string, preset?: ParsedEvent): void {
     const theme = settings?.theme || "system";
-    const date = existing?.date || presetDate || selectedDate || localDateStr(new Date());
-    const allDay = existing?.all_day ?? false;
+    const date = existing
+      ? occurrenceDate || existing.date
+      : preset?.date || occurrenceDate || selectedDate || localDateStr(new Date());
+    const allDay = existing ? existing.all_day : Boolean(preset?.all_day);
     let pickedColor = existing?.color || "orange";
-    const repeat = existing?.repeat || "none";
+    const repeat = existing?.repeat || (preset && REPEAT_LABELS[preset.recurrence] ? preset.recurrence : "none");
     const defaultWeekday = WEEKDAY_CODES[weekdayIndexMon(date)];
     let pickedByday = new Set<string>(existing?.byday && existing.byday.length ? existing.byday : [defaultWeekday]);
+    const pickedCategory = existing ? knownCategory(existing.category || "") : "";
+    const pickedReminders = new Set<number>(
+      existing
+        ? eventReminders(existing)
+        : preset && preset.reminder_minutes != null
+          ? [nearestRemindPreset(preset.reminder_minutes)]
+          : [],
+    );
+    const remindOptions = Array.from(new Set([...REMIND_PRESETS, ...Array.from(pickedReminders)])).sort((a, b) => a - b);
+    const isRecurringEdit = Boolean(existing && existing.repeat !== "none");
+    const scopeDate = occurrenceDate || existing?.date || date;
+    const initTitle = existing?.title || preset?.title || "";
+    const initStart = existing?.start_time || preset?.start_time || "09:00";
+    const initEnd = existing?.end_time || preset?.end_time || "10:00";
+    const initNotes = existing?.notes || "";
+    const initInterval = existing?.repeat_interval || 1;
+    const initUntil = existing?.repeat_until || "";
 
     const wrap = document.createElement("div");
     wrap.className = "modal-mask";
     wrap.innerHTML = `
       <div class="modal-box modal-form ev-modal" role="dialog" aria-modal="true">
         <h3>${existing ? "编辑事件" : "新建事件"}</h3>
-        <label>标题<input type="text" class="in-title" maxlength="200" placeholder="例如：项目评审" value="${escapeHtml(existing?.title || "")}" /></label>
+        ${
+          isRecurringEdit
+            ? `<div class="scope-box">
+                <div class="scope-title">这是重复事件，改哪一次？</div>
+                <div class="scope-opts">
+                  <label class="check inline"><input type="radio" name="edit-scope" class="in-scope" value="series" checked /> 改整个系列</label>
+                  <label class="check inline"><input type="radio" name="edit-scope" class="in-scope" value="single" /> 只改这一次（${escapeHtml(scopeDate)}）</label>
+                </div>
+                <div class="row-desc">「只改这一次」会把 ${escapeHtml(scopeDate)} 从系列里排除，再另建一条单独的事件。</div>
+              </div>`
+            : ""
+        }
+        <label>标题<input type="text" class="in-title" maxlength="200" placeholder="例如：项目评审" value="${escapeHtml(initTitle)}" /></label>
         <div class="form-row-2">
           <label>日期<input type="date" class="in-date" value="${date}" /></label>
           <label class="check inline"><input type="checkbox" class="in-allday" ${allDay ? "checked" : ""} /> 全天</label>
         </div>
         <div class="form-row-2 time-row ${allDay ? "hidden" : ""}">
-          <label>开始时间<input type="time" class="in-start" value="${existing?.start_time || "09:00"}" /></label>
-          <label>结束时间<input type="time" class="in-end" value="${existing?.end_time || "10:00"}" /></label>
+          <label>开始时间<input type="time" class="in-start" value="${initStart}" /></label>
+          <label>结束时间<input type="time" class="in-end" value="${initEnd}" /></label>
         </div>
         <div class="field-row"><span>颜色</span><div class="swatches">${EVENT_COLORS.map(
           (c) => `<button type="button" class="swatch ${c.key === pickedColor ? "on" : ""}" data-color="${c.key}" title="${c.name}" style="background:${colorVars(c.key, theme).dot}"></button>`,
         ).join("")}</div></div>
         <div class="form-row-2">
-          <label>提醒<select class="in-remind">${Object.entries(REMIND_LABELS)
-            .map(([k, v]) => `<option value="${k}" ${(existing?.remind || "none") === k ? "selected" : ""}>${v}</option>`)
-            .join("")}</select></label>
+          <label>分类<select class="in-category">
+            <option value="">未分类</option>
+            ${categories()
+              .map((c) => `<option value="${escapeHtml(c.name)}" ${pickedCategory === c.name ? "selected" : ""}>${escapeHtml(c.name)}</option>`)
+              .join("")}
+          </select></label>
           <label>重复<select class="in-repeat">${Object.entries(REPEAT_LABELS)
             .map(([k, v]) => `<option value="${k}" ${repeat === k ? "selected" : ""}>${v}</option>`)
             .join("")}</select></label>
         </div>
+        <div class="field-row remind-field"><span>提醒</span><div class="remind-checks">${remindOptions
+          .map(
+            (m) =>
+              `<label class="remind-check"><input type="checkbox" class="in-remind" value="${m}" ${pickedReminders.has(m) ? "checked" : ""} /> ${escapeHtml(reminderLabel(m))}</label>`,
+          )
+          .join("")}</div></div>
         <div class="repeat-box ${repeat === "none" ? "hidden" : ""}">
           <div class="form-row-2">
-            <label>重复间隔<input type="number" class="in-interval" min="1" max="999" value="${existing?.repeat_interval || 1}" /></label>
-            <label>截止日期（可空）<input type="date" class="in-until" value="${existing?.repeat_until || ""}" /></label>
+            <label>重复间隔<input type="number" class="in-interval" min="1" max="999" value="${initInterval}" /></label>
+            <label>截止日期（可空）<input type="date" class="in-until" value="${initUntil}" /></label>
           </div>
           <div class="byday-row ${repeat === "weekly" ? "" : "hidden"}">
             <span>每周</span>
@@ -359,7 +475,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             ).join("")}</div>
           </div>
         </div>
-        <label>备注<textarea class="in-notes" rows="3" placeholder="可空">${escapeHtml(existing?.notes || "")}</textarea></label>
+        <label>备注<textarea class="in-notes" rows="3" placeholder="可空">${escapeHtml(initNotes)}</textarea></label>
         <div class="modal-actions">
           <button class="btn" data-v="cancel">取消</button>
           <button class="btn btn-primary" data-v="save">保存</button>
@@ -397,56 +513,115 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         return;
       }
       if (t.dataset.v === "save") {
-        const titleVal = q<HTMLInputElement>(".in-title").value.trim();
-        const dateVal = q<HTMLInputElement>(".in-date").value;
-        const allDayVal = q<HTMLInputElement>(".in-allday").checked;
-        const startVal = q<HTMLInputElement>(".in-start").value;
-        const endVal = q<HTMLInputElement>(".in-end").value;
-        const remindVal = q<HTMLSelectElement>(".in-remind").value;
-        const repeatVal = q<HTMLSelectElement>(".in-repeat").value;
-        const intervalVal = Number(q<HTMLInputElement>(".in-interval").value) || 1;
-        const untilVal = q<HTMLInputElement>(".in-until").value;
-        const notesVal = q<HTMLTextAreaElement>(".in-notes").value;
-        if (!titleVal) {
+        const titleInput = q<HTMLInputElement>(".in-title").value.trim();
+        const dateInput = q<HTMLInputElement>(".in-date").value;
+        const allDayInput = q<HTMLInputElement>(".in-allday").checked;
+        const startInput = q<HTMLInputElement>(".in-start").value;
+        const endInput = q<HTMLInputElement>(".in-end").value;
+        const repeatInput = q<HTMLSelectElement>(".in-repeat").value;
+        const intervalInput = Number(q<HTMLInputElement>(".in-interval").value) || 1;
+        const untilInput = q<HTMLInputElement>(".in-until").value;
+        const notesInput = q<HTMLTextAreaElement>(".in-notes").value;
+        const categoryInput = q<HTMLSelectElement>(".in-category").value;
+        const remindersInput = Array.from(pickedReminders).sort((a, b) => a - b);
+        const scopeInput = (wrap.querySelector("input.in-scope:checked") as HTMLInputElement | null)?.value || "series";
+        if (!titleInput) {
           toast("标题不能为空");
           q<HTMLInputElement>(".in-title").focus();
           return;
         }
-        if (!dateVal) {
+        if (!dateInput) {
           toast("请选日期");
           return;
         }
-        if (!allDayVal && !startVal) {
+        if (!allDayInput && !startInput) {
           toast("请填开始时间");
           return;
         }
-        if (repeatVal !== "none" && untilVal && untilVal < dateVal) {
+        if (repeatInput !== "none" && untilInput && untilInput < dateInput) {
           toast("重复截止日期不能早于事件日期");
           return;
         }
+        const bydayInput =
+          repeatInput === "weekly"
+            ? Array.from(pickedByday)
+            : existing && existing.repeat === repeatInput
+              ? existing.byday || []
+              : [];
+        const legacyRemind = legacyRemindFromOffsets(remindersInput);
+
+        if (isRecurringEdit && existing && scopeInput === "single") {
+          const seriesInput: EventInput = {
+            ...eventToInput(existing),
+            exdates: Array.from(new Set([...(existing.exdates || []), scopeDate])).sort(),
+          };
+          const singleInput: EventInput = {
+            id: null,
+            title: titleInput,
+            date: dateInput || scopeDate,
+            all_day: allDayInput,
+            start_time: allDayInput ? "" : startInput,
+            end_time: allDayInput ? "" : endInput,
+            notes: notesInput,
+            color: pickedColor,
+            remind: legacyRemind,
+            reminders: remindersInput,
+            repeat: "none",
+            repeat_interval: 1,
+            repeat_until: null,
+            repeat_count: null,
+            byday: [],
+            category: categoryInput,
+            exdates: [],
+            rdates: [],
+          };
+          void (async () => {
+            try {
+              await api.saveEvent(seriesInput);
+              await api.saveEvent(singleInput);
+              close();
+              toast("已修改这一次");
+              selectedDate = singleInput.date;
+              calMonth = new Date(Number(singleInput.date.slice(0, 4)), Number(singleInput.date.slice(5, 7)) - 1, 1);
+              await refresh();
+            } catch (err) {
+              toast(String(err));
+            }
+          })();
+          return;
+        }
+
+        let saveDate = dateInput;
+        if (isRecurringEdit && existing && occurrenceDate && dateInput === occurrenceDate) {
+          saveDate = existing.date;
+        }
         const input: EventInput = {
           id: existing?.id || null,
-          title: titleVal,
-          date: dateVal,
-          all_day: allDayVal,
-          start_time: allDayVal ? "" : startVal,
-          end_time: allDayVal ? "" : endVal,
-          notes: notesVal,
+          title: titleInput,
+          date: saveDate,
+          all_day: allDayInput,
+          start_time: allDayInput ? "" : startInput,
+          end_time: allDayInput ? "" : endInput,
+          notes: notesInput,
           color: pickedColor,
-          remind: remindVal,
-          repeat: repeatVal,
-          repeat_interval: repeatVal === "none" ? 1 : intervalVal,
-          repeat_until: repeatVal === "none" ? null : untilVal || null,
+          remind: legacyRemind,
+          reminders: remindersInput,
+          repeat: repeatInput,
+          repeat_interval: repeatInput === "none" ? 1 : intervalInput,
+          repeat_until: repeatInput === "none" ? null : untilInput || null,
           repeat_count: null,
-          byday: repeatVal === "weekly" ? Array.from(pickedByday) : [],
+          byday: bydayInput,
+          category: categoryInput,
+          exdates: existing && existing.repeat !== "none" ? existing.exdates || [] : [],
+          rdates: existing ? existing.rdates || [] : [],
         };
         void api
           .saveEvent(input)
           .then(async () => {
             close();
             toast(existing ? "已保存" : "已新建事件");
-            selectedDate = dateVal;
-            calMonth = new Date(Number(dateVal.slice(0, 4)), Number(dateVal.slice(5, 7)) - 1, 1);
+            selectedDate = saveDate;
+            calMonth = new Date(Number(saveDate.slice(0, 4)), Number(saveDate.slice(5, 7)) - 1, 1);
             await refresh();
           })
           .catch((err) => toast(String(err)));
@@ -458,6 +633,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       if (t.classList.contains("in-allday")) {
         const checked = (t as HTMLInputElement).checked;
         wrap.querySelector(".time-row")?.classList.toggle("hidden", checked);
+      }
+      if (t.classList.contains("in-remind")) {
+        const cb = t as HTMLInputElement;
+        const v = Number(cb.value);
+        if (cb.checked) pickedReminders.add(v);
+        else pickedReminders.delete(v);
       }
       if (t.classList.contains("in-repeat")) {
         const v = (t as HTMLSelectElement).value;
@@ -479,6 +660,99 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     setTimeout(() => q<HTMLInputElement>(".in-title").focus(), 30);
   }
 
+  function openAiDialog(): void {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    wrap.innerHTML = `
+      <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
+        <h3>AI 新建事件</h3>
+        <p class="ai-tip">说一句话，AI 解析后填进表单，确认后再保存。例如：明天下午3点开会 1小时，提前15分钟提醒。</p>
+        <label>怎么安排<input type="text" class="in-ai-text" maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
+        <div class="ai-err hidden"></div>
+        <div class="modal-actions">
+          <button class="btn" data-v="cancel">取消</button>
+          <button class="btn btn-primary" data-v="go">生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const input = wrap.querySelector(".in-ai-text") as HTMLInputElement;
+    const errEl = wrap.querySelector(".ai-err") as HTMLElement;
+    const goBtn = wrap.querySelector('[data-v="go"]') as HTMLButtonElement;
+    const close = () => wrap.remove();
+    const submit = () => {
+      const text = input.value.trim();
+      if (!text) {
+        errEl.textContent = "先输入一句话";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      errEl.classList.add("hidden");
+      goBtn.disabled = true;
+      goBtn.textContent = "解析中…";
+      void api
+        .parseEventNl(text)
+        .then((parsed) => {
+          close();
+          openEditor(undefined, parsed.date, parsed);
+        })
+        .catch((err) => {
+          goBtn.disabled = false;
+          goBtn.textContent = "生成";
+          errEl.textContent = String(err);
+          errEl.classList.remove("hidden");
+        });
+    };
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap || t.dataset.v === "cancel") {
+        close();
+        return;
+      }
+      if (t.dataset.v === "go") submit();
+    });
+    wrap.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    setTimeout(() => input.focus(), 30);
+  }
+
+  function chooseDeleteScope(title: string, date: string): Promise<"single" | "series" | null> {
+    return new Promise((resolve) => {
+      const wrap = document.createElement("div");
+      wrap.className = "modal-mask";
+      wrap.innerHTML = `
+        <div class="modal-box" role="dialog" aria-modal="true">
+          <h3>删除重复事件</h3>
+          <p>「${escapeHtml(title)}」是重复事件。只删 ${escapeHtml(date)} 这一次，还是删掉整个系列？</p>
+          <div class="modal-actions">
+            <button class="btn" data-v="cancel">取消</button>
+            <button class="btn" data-v="single">只删这一次</button>
+            <button class="btn btn-danger" data-v="series">删整个系列</button>
+          </div>
+        </div>`;
+      document.body.appendChild(wrap);
+      const done = (v: "single" | "series" | null) => {
+        wrap.remove();
+        resolve(v);
+      };
+      wrap.addEventListener("click", (e) => {
+        const t = e.target as HTMLElement;
+        if (t === wrap) {
+          done(null);
+          return;
+        }
+        const v = t.closest("[data-v]")?.getAttribute("data-v");
+        if (v === "cancel") done(null);
+        if (v === "single") done("single");
+        if (v === "series") done("series");
+      });
+      (wrap.querySelector('[data-v="series"]') as HTMLElement)?.focus();
+    });
+  }
+
   async function handleAction(action: ManagerAction): Promise<void> {
     if (!action) return;
     if (action.type === "new-event") {
@@ -497,11 +771,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         ev = await api.getEvent(action.id).catch(() => undefined);
       }
       if (ev) {
-        selectedDate = ev.date;
-        calMonth = new Date(Number(ev.date.slice(0, 4)), Number(ev.date.slice(5, 7)) - 1, 1);
+        const occDate = action.date && /^\d{4}-\d{2}-\d{2}$/.test(action.date) ? action.date : ev.date;
+        selectedDate = occDate;
+        calMonth = new Date(Number(occDate.slice(0, 4)), Number(occDate.slice(5, 7)) - 1, 1);
         await loadCalendarData();
         render();
-        openEditor(ev);
+        openEditor(ev, occDate);
       }
       return;
     }
@@ -523,9 +798,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       setTab(nav.dataset.tab as Tab);
       return;
     }
+    const chip = t.closest(".filter-chip[data-cat]") as HTMLElement | null;
+    if (chip) {
+      categoryFilter = chip.dataset.cat || "";
+      render();
+      return;
+    }
     const actEl = t.closest("[data-act]") as HTMLElement | null;
     const act = actEl?.dataset.act;
     const id = actEl?.dataset.id || (t.closest("[data-id]") as HTMLElement | null)?.dataset.id || "";
+    const occDate = actEl?.dataset.date || "";
 
     if (act === "settings") {
       void api.openSettings();
@@ -539,21 +821,46 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       openEditor(undefined, selectedDate);
       return;
     }
+    if (act === "ai-new") {
+      openAiDialog();
+      return;
+    }
     if (act === "new-on-date") {
       openEditor(undefined, selectedDate);
       return;
     }
     if (act === "edit" && id) {
       const ev = events.find((x) => x.id === id);
-      if (ev) openEditor(ev);
+      if (ev) openEditor(ev, occDate || undefined);
       return;
     }
     if (act === "del" && id) {
       const ev = events.find((x) => x.id === id);
       void (async () => {
+        if (ev && ev.repeat !== "none") {
+          const deleteDate = occDate || ev.date;
+          const choice = await chooseDeleteScope(ev.title, deleteDate);
+          if (!choice) return;
+          try {
+            if (choice === "single") {
+              await api.saveEvent({
+                ...eventToInput(ev),
+                exdates: Array.from(new Set([...(ev.exdates || []), deleteDate])).sort(),
+              });
+              toast("已删除这一次");
+            } else {
+              await api.deleteEvent(id);
+              toast("已删除整个系列");
+            }
+            await refresh();
+          } catch (err) {
+            toast(String(err));
+          }
+          return;
+        }
         const ok = await modalConfirm({
           title: "删除事件",
-          message: ev ? `删除「${ev.title}」？重复事件会一起删除。` : "删除后不可恢复。",
+          message: ev ? `删除「${ev.title}」？` : "删除后不可恢复。",
           confirmText: "删除",
           danger: true,
         });

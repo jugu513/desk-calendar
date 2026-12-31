@@ -354,6 +354,26 @@ pub fn window_ready(app: AppHandle, label: String) {
 }
 
 #[tauri::command]
+pub async fn parse_event_nl(state: State<'_, AppState>, text: String) -> Result<ParsedEvent, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("先输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒".into());
+    }
+    if text.chars().count() > 500 {
+        return Err("这句话太长了，最多 500 字".into());
+    }
+    let ai = {
+        let store = lock_store(&state)?;
+        store.settings.ai.clone()
+    };
+    let system = crate::ai::event_system_prompt(chrono::Local::now());
+    let raw = tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, &system, &text))
+        .await
+        .map_err(|e| format!("AI 调用失败: {e}"))??;
+    crate::ai::parse_event_json(&raw)
+}
+
+#[tauri::command]
 pub fn uninstall_app(app: AppHandle, state: State<'_, AppState>, delete_data: bool) -> Result<(), String> {
     let data_dir = {
         let store = lock_store(&state)?;

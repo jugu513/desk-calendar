@@ -31,6 +31,7 @@ chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 icalendar = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 
 [target.'cfg(windows)'.dependencies]
 mslnk = "0.1.8"

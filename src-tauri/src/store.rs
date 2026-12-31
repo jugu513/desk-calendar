@@ -3,8 +3,9 @@ use crate::ics;
 use crate::models::*;
 use crate::paths;
 use crate::recurrence::{
-    expand_event_dates, format_local_rfc3339, format_minutes, normalize_time, occurrence_key, parse_date,
-    parse_time, remind_at,
+    event_reminder_offsets, expand_event_dates, format_local_rfc3339, format_minutes, legacy_remind_from_offsets,
+    normalize_time, occurrence_key, occurrence_start, parse_byday_token, parse_date, parse_time, remind_at,
+    remind_offset_minutes, reminder_key,
 };
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat};
 use serde::de::DeserializeOwned;
@@ -138,14 +139,50 @@ pub fn notes_preview(notes: &str, max: usize) -> String {
     }
 }
 
-fn clean_byday(days: &[String]) -> Vec<String> {
+/// 清洗 BYDAY：每周只留普通星期，每月 / 每年允许带序数（2TU、-1FR）。
+fn clean_byday(days: &[String], repeat: &str) -> Vec<String> {
+    if !matches!(repeat, "weekly" | "monthly" | "yearly") {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
     for d in days {
         let code = d.trim().to_uppercase();
-        if matches!(code.as_str(), "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU") && !out.contains(&code) {
+        let Some(parsed) = parse_byday_token(&code) else {
+            continue;
+        };
+        if repeat == "weekly" && parsed.ordinal.is_some() {
+            continue;
+        }
+        if !out.contains(&code) {
             out.push(code);
         }
     }
+    out
+}
+
+/// 清洗日期列表（YYYY-MM-DD），去重排序。
+fn clean_date_list(list: &[String]) -> Vec<String> {
+    let mut dates: Vec<NaiveDate> = list.iter().filter_map(|s| parse_date(s).ok()).collect();
+    dates.sort();
+    dates.dedup();
+    dates.into_iter().map(|d| d.format("%Y-%m-%d").to_string()).collect()
+}
+
+fn clean_reminders(reminders: &[u32], legacy_remind: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = reminders
+        .iter()
+        .copied()
+        .filter(|m| *m <= MAX_REMINDER_MINUTES)
+        .collect();
+    if out.is_empty() {
+        if let Some(off) = remind_offset_minutes(&valid_remind(legacy_remind)) {
+            if off >= 0 && off <= MAX_REMINDER_MINUTES as i64 {
+                out.push(off as u32);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -155,6 +192,7 @@ fn schedule_changed(a: &Event, b: &Event) -> bool {
         || a.start_time != b.start_time
         || a.end_time != b.end_time
         || a.remind != b.remind
+        || a.reminders != b.reminders
         || a.repeat != b.repeat
         || a.repeat_interval != b.repeat_interval
         || a.repeat_until != b.repeat_until
@@ -309,7 +347,8 @@ impl Store {
             };
             (start, end)
         };
-        let remind = valid_remind(&input.remind);
+        let reminders = clean_reminders(&input.reminders, &input.remind);
+        let remind = legacy_remind_from_offsets(&reminders);
         let repeat = valid_repeat(&input.repeat);
         let interval = input.repeat_interval.unwrap_or(1).clamp(1, 1000);
         let mut until = input
@@ -331,7 +370,13 @@ impl Store {
             until = None;
         }
         let count = if repeat == "none" { None } else { input.repeat_count.filter(|c| *c > 0) };
-        let byday = if repeat == "weekly" { clean_byday(&input.byday) } else { Vec::new() };
+        let byday = clean_byday(&input.byday, &repeat);
+        let exdates = if repeat == "none" { Vec::new() } else { clean_date_list(&input.exdates) };
+        let rdates = clean_date_list(&input.rdates);
+        let category = input.category.trim().to_string();
+        if category.chars().count() > MAX_CATEGORY_NAME {
+            return Err(format!("分类名称太长（最多 {MAX_CATEGORY_NAME} 字）"));
+        }
         let color = valid_color(&input.color);
         let notes = input.notes.trim_end().to_string();
         let now = now_str();
@@ -359,6 +404,10 @@ impl Store {
                 repeat_until: until,
                 repeat_count: count,
                 byday,
+                category,
+                reminders,
+                exdates,
+                rdates,
                 reminded_keys: existing.reminded_keys.clone(),
                 created_at: existing.created_at.clone(),
                 updated_at: now,
@@ -397,6 +446,10 @@ impl Store {
                 repeat_until: until,
                 repeat_count: count,
                 byday,
+                category,
+                reminders,
+                exdates,
+                rdates,
                 reminded_keys: Vec::new(),
                 created_at: now.clone(),
                 updated_at: now,
@@ -417,11 +470,8 @@ impl Store {
     }
 
     fn occurrence_from_event(event: &Event, date: NaiveDate) -> Occurrence {
-        let remind_at_str = if event.remind == "none" {
-            None
-        } else {
-            remind_at(event, date).map(format_local_rfc3339)
-        };
+        let reminders = event_reminder_offsets(event);
+        let remind_at_str = remind_at(event, date).map(format_local_rfc3339);
         Occurrence {
             event_id: event.id.clone(),
             date: date.format("%Y-%m-%d").to_string(),
@@ -431,7 +481,9 @@ impl Store {
             title: event.title.clone(),
             notes: event.notes.clone(),
             color: event.color.clone(),
+            category: event.category.clone(),
             remind: event.remind.clone(),
+            reminders,
             repeat: event.repeat.clone(),
             recurring: event.repeat != "none",
             remind_at: remind_at_str,
@@ -477,6 +529,7 @@ impl Store {
         out
     }
 
+    /// 到点且还没提醒过的提醒。每个事件的多个提醒分别按「发生时间 + 提前分钟」记键。
     pub fn due_reminders(&mut self) -> Vec<ReminderHit> {
         let now = Local::now();
         let today = now.date_naive();
@@ -485,46 +538,53 @@ impl Store {
         let mut hits: Vec<ReminderHit> = Vec::new();
         let mut changed = false;
         for ev in self.events_file.events.iter_mut() {
-            if ev.remind == "none" {
+            let offsets = event_reminder_offsets(ev);
+            if offsets.is_empty() {
                 continue;
             }
+            let legacy_off = remind_offset_minutes(&ev.remind).map(|v| v as u32);
             let dates = expand_event_dates(ev, from, to, 100);
             let mut fired: Vec<String> = Vec::new();
             for d in dates {
-                let key = occurrence_key(ev, d);
-                if ev.reminded_keys.contains(&key) || fired.contains(&key) {
-                    continue;
-                }
-                let Some(ra) = remind_at(ev, d) else {
-                    continue;
-                };
-                if ra > now {
-                    continue;
-                }
-                let occ_start = crate::recurrence::occurrence_start(ev, d);
+                let occ_key = occurrence_key(ev, d);
+                let occ_start = occurrence_start(ev, d);
                 if occ_start < now - chrono::Duration::hours(24) {
                     continue;
                 }
-                let time = if ev.all_day {
-                    "全天".to_string()
-                } else {
-                    crate::recurrence::occurrence_time_label(ev)
-                };
-                let preview = notes_preview(&ev.notes, 80);
-                let body = if preview.is_empty() {
-                    format!("{} {}", d.format("%m月%d日"), time)
-                } else {
-                    format!("{} {} · {}", d.format("%m月%d日"), time, preview)
-                };
-                fired.push(key.clone());
-                hits.push(ReminderHit {
-                    event_id: ev.id.clone(),
-                    title: ev.title.clone(),
-                    date: d.format("%Y-%m-%d").to_string(),
-                    time,
-                    body,
-                    key,
-                });
+                for &off in &offsets {
+                    let key = reminder_key(ev, d, off);
+                    if ev.reminded_keys.contains(&key) || fired.contains(&key) {
+                        continue;
+                    }
+                    // 旧版本只记了不带提前分钟的发生键，兼容一下
+                    if legacy_off == Some(off) && ev.reminded_keys.contains(&occ_key) {
+                        continue;
+                    }
+                    let ra = occ_start - chrono::Duration::minutes(off as i64);
+                    if ra > now {
+                        continue;
+                    }
+                    let time = if ev.all_day {
+                        "全天".to_string()
+                    } else {
+                        crate::recurrence::occurrence_time_label(ev)
+                    };
+                    let preview = notes_preview(&ev.notes, 80);
+                    let body = if preview.is_empty() {
+                        format!("{} {}", d.format("%m月%d日"), time)
+                    } else {
+                        format!("{} {} · {}", d.format("%m月%d日"), time, preview)
+                    };
+                    fired.push(key.clone());
+                    hits.push(ReminderHit {
+                        event_id: ev.id.clone(),
+                        title: ev.title.clone(),
+                        date: d.format("%Y-%m-%d").to_string(),
+                        time,
+                        body,
+                        key,
+                    });
+                }
             }
             if !fired.is_empty() {
                 ev.reminded_keys.extend(fired);
@@ -539,7 +599,7 @@ impl Store {
         if changed {
             let _ = self.save_events_file();
         }
-        hits.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.time.cmp(&b.time)));
+        hits.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.time.cmp(&b.time)).then_with(|| a.key.cmp(&b.key)));
         hits
     }
 
@@ -557,9 +617,51 @@ impl Store {
         if s.hotkey_toggle_calendar.is_empty() {
             return Err("热键不能为空".into());
         }
+        let mut cats: Vec<Category> = Vec::new();
+        for c in s.categories {
+            let name = c.name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            if name.chars().count() > MAX_CATEGORY_NAME {
+                return Err(format!("分类名称太长（最多 {MAX_CATEGORY_NAME} 字）"));
+            }
+            if cats.iter().any(|x| x.name == name) {
+                continue;
+            }
+            if cats.len() >= MAX_CATEGORIES {
+                return Err(format!("分类最多 {MAX_CATEGORIES} 个"));
+            }
+            cats.push(Category { name, color: valid_color(&c.color) });
+        }
+        s.categories = cats;
+        s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
+        if !s.ai.base_url.is_empty()
+            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
+        {
+            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+        }
+        if s.ai.base_url.chars().count() > 300 {
+            return Err("AI 接口地址太长".into());
+        }
+        s.ai.model = s.ai.model.trim().to_string();
+        if s.ai.model.chars().count() > 60 {
+            return Err("AI 模型名太长，最多 60 个字符".into());
+        }
+        s.ai.api_key = s.ai.api_key.trim().to_string();
+        if s.ai.api_key.chars().count() > 200 {
+            return Err("AI 密钥太长".into());
+        }
         self.settings = s;
         self.save_settings_file()?;
         Ok(self.settings.clone())
+    }
+
+    /// 导出 / 备份用的设置副本：不带 AI 密钥。
+    pub fn masked_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        s.ai.api_key.clear();
+        s
     }
 
     pub fn set_calendar_visible(&mut self, visible: bool) -> Result<(), String> {
@@ -631,6 +733,10 @@ impl Store {
     fn zip_add_data<W: Write + std::io::Seek>(&self, zw: &mut zip::ZipWriter<W>) -> Result<(), String> {
         let events_json = serde_json::to_vec_pretty(&self.events_file).map_err(|e| format!("序列化失败: {e}"))?;
         Self::zip_add_bytes(zw, "events.json", &events_json)?;
+        // 设置里带上分类和 AI 配置，但去掉密钥
+        let settings_json =
+            serde_json::to_vec_pretty(&self.masked_settings()).map_err(|e| format!("序列化失败: {e}"))?;
+        Self::zip_add_bytes(zw, "settings.json", &settings_json)?;
         let holidays_path = holidays::holidays_path(&self.data_dir);
         if holidays_path.is_file() {
             Self::zip_add_file(zw, "holidays.json", &holidays_path)?;
@@ -656,7 +762,6 @@ impl Store {
             let file = fs::File::create(&tmp).map_err(|e| format!("创建备份失败: {e}"))?;
             let mut zw = zip::ZipWriter::new(file);
             self.zip_add_data(&mut zw)?;
-            Self::zip_add_file(&mut zw, "settings.json", &self.root_dir.join("settings.json"))?;
             zw.finish().map_err(|e| format!("打包失败: {e}"))?;
         }
         fs::rename(&tmp, &path).map_err(|e| format!("保存备份失败: {e}"))?;
@@ -744,15 +849,17 @@ impl Store {
             ev.id = self.new_event_id();
         }
         ev.color = valid_color(&ev.color);
-        ev.remind = valid_remind(&ev.remind);
+        ev.reminders = clean_reminders(&ev.reminders, &ev.remind);
+        ev.remind = legacy_remind_from_offsets(&ev.reminders);
         ev.repeat = valid_repeat(&ev.repeat);
         ev.repeat_interval = ev.repeat_interval.clamp(1, 1000);
+        ev.category = ev.category.trim().chars().take(MAX_CATEGORY_NAME).collect();
+        ev.byday = clean_byday(&ev.byday, &ev.repeat);
+        ev.exdates = if ev.repeat == "none" { Vec::new() } else { clean_date_list(&ev.exdates) };
+        ev.rdates = clean_date_list(&ev.rdates);
         if ev.repeat == "none" {
             ev.repeat_until = None;
             ev.repeat_count = None;
-            ev.byday.clear();
-        } else if ev.repeat != "weekly" {
-            ev.byday.clear();
         }
         if ev.all_day {
             ev.start_time.clear();
@@ -813,6 +920,7 @@ impl Store {
         let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("不是有效的 zip: {e}"))?;
         let mut events_json: Option<String> = None;
         let mut holidays_json: Option<Vec<u8>> = None;
+        let mut settings_json: Option<Vec<u8>> = None;
         for i in 0..archive.len() {
             let Ok(mut f) = archive.by_index(i) else {
                 continue;
@@ -835,6 +943,11 @@ impl Store {
                 if f.read_to_end(&mut data).is_ok() {
                     holidays_json = Some(data);
                 }
+            } else if base == "settings.json" && f.size() <= 2 * 1024 * 1024 {
+                let mut data = Vec::new();
+                if f.read_to_end(&mut data).is_ok() {
+                    settings_json = Some(data);
+                }
             }
         }
         let Some(raw) = events_json else {
@@ -853,6 +966,25 @@ impl Store {
         if let Some(data) = holidays_json {
             if let Ok(hf) = serde_json::from_slice::<HolidaysFile>(&data) {
                 let _ = write_json(&holidays::holidays_path(&self.data_dir), &hf);
+            }
+        }
+        if let Some(data) = settings_json {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&data) {
+                let has_categories = value.get("categories").is_some();
+                let has_ai = value.get("ai").is_some();
+                if let Ok(mut imported_settings) = serde_json::from_value::<Settings>(value) {
+                    if !has_categories {
+                        imported_settings.categories = self.settings.categories.clone();
+                    }
+                    if !has_ai {
+                        imported_settings.ai = self.settings.ai.clone();
+                    }
+                    // 导出的设置不带 AI 密钥；导入时密钥为空就沿用本机已填的
+                    if imported_settings.ai.api_key.trim().is_empty() {
+                        imported_settings.ai.api_key = self.settings.ai.api_key.clone();
+                    }
+                    let _ = self.update_settings(imported_settings);
+                }
             }
         }
         self.save_events_file()?;
@@ -918,6 +1050,10 @@ mod tests {
             repeat_until: None,
             repeat_count: None,
             byday: Vec::new(),
+            category: String::new(),
+            reminders: Vec::new(),
+            exdates: Vec::new(),
+            rdates: Vec::new(),
         }
     }
 
@@ -1067,6 +1203,130 @@ mod tests {
         // 导入后事件可见
         let occ = store2.occurrences_in_range("2026-12-28", "2027-01-10").unwrap();
         assert_eq!(occ.len(), 2);
+    }
+
+    #[test]
+    fn exdate_exception_and_single_override() {
+        let (_dir, mut store) = new_store();
+        let mut series = input("每周复盘", "2026-12-31");
+        series.repeat = "weekly".into();
+        series.repeat_until = Some("2027-01-31".into());
+        let saved = store.save_event(series).unwrap();
+        // 只删这一次：把 2027-01-07 加进 exdates
+        let mut upd = input("每周复盘", "2026-12-31");
+        upd.id = Some(saved.id.clone());
+        upd.repeat = "weekly".into();
+        upd.repeat_until = Some("2027-01-31".into());
+        upd.exdates = vec!["2027-01-07".into()];
+        let updated = store.save_event(upd).unwrap();
+        assert_eq!(updated.exdates, vec!["2027-01-07"]);
+        let occ = store.occurrences_in_range("2026-12-28", "2027-01-20").unwrap();
+        let dates: Vec<String> = occ.iter().map(|o| o.date.clone()).collect();
+        assert_eq!(dates, vec!["2026-12-31", "2027-01-14"]);
+        // 只改这一次：另建一条 2027-01-07 的一次性事件
+        let mut single = input("每周复盘（改期）", "2027-01-07");
+        single.start_time = "15:00".into();
+        single.end_time = "16:00".into();
+        store.save_event(single).unwrap();
+        let occ = store.occurrences_in_range("2026-12-28", "2027-01-20").unwrap();
+        let day7: Vec<&Occurrence> = occ.iter().filter(|o| o.date == "2027-01-07").collect();
+        assert_eq!(day7.len(), 1);
+        assert_eq!(day7[0].title, "每周复盘（改期）");
+        assert!(!day7[0].recurring);
+    }
+
+    #[test]
+    fn multiple_reminders_fire_per_offset() {
+        let (_dir, mut store) = new_store();
+        let now = Local::now();
+        let today = now.date_naive();
+        let mut ev = input("交材料", &today.format("%Y-%m-%d").to_string());
+        ev.all_day = true;
+        ev.remind = "none".into();
+        ev.reminders = vec![0, 15, 30, 15];
+        let saved = store.save_event(ev).unwrap();
+        assert_eq!(saved.reminders, vec![0, 15, 30]);
+        assert_eq!(saved.remind, "30");
+        let start = crate::recurrence::local_datetime(today, 9 * 60);
+        let expected = [0u32, 15, 30]
+            .iter()
+            .filter(|off| start - chrono::Duration::minutes(**off as i64) <= now)
+            .count();
+        let hits = store.due_reminders();
+        assert_eq!(hits.len(), expected);
+        assert!(hits.iter().all(|h| h.key.contains('@')));
+        // 已经提醒过的不会重复弹
+        assert!(store.due_reminders().is_empty());
+        // 旧的单提醒数据（只有 remind 字段）依然生效
+        let mut old = input("旧提醒", &today.format("%Y-%m-%d").to_string());
+        old.all_day = true;
+        old.remind = "at".into();
+        store.save_event(old).unwrap();
+        let hits2 = store.due_reminders();
+        if now.time() >= chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap() {
+            assert_eq!(hits2.len(), 1);
+        }
+    }
+
+    #[test]
+    fn categories_ai_settings_and_masked_export() {
+        let (dir, mut store) = new_store();
+        let mut s = Settings::default();
+        s.categories = vec![
+            Category { name: " 工作 ".into(), color: "blue".into() },
+            Category { name: "工作".into(), color: "green".into() },
+            Category { name: "".into(), color: "pink".into() },
+            Category { name: "生活".into(), color: "not-a-color".into() },
+        ];
+        s.ai.base_url = " https://example.com/v1/ ".into();
+        s.ai.model = " custom ".into();
+        s.ai.api_key = "sk-secret-key".into();
+        let saved = store.update_settings(s).unwrap();
+        assert_eq!(saved.categories.len(), 2);
+        assert_eq!(saved.categories[0].name, "工作");
+        assert_eq!(saved.categories[0].color, "blue");
+        assert_eq!(saved.categories[1].color, "orange");
+        assert_eq!(saved.ai.base_url, "https://example.com/v1");
+        assert_eq!(saved.ai.model, "custom");
+
+        // 校验
+        let mut bad = Settings { ai: AiSettings { base_url: "ftp://x".into(), ..Default::default() }, ..Default::default() };
+        assert!(store.update_settings(bad.clone()).is_err());
+        bad.ai = AiSettings { base_url: "https://ok".into(), model: "m".repeat(61), ..Default::default() };
+        assert!(store.update_settings(bad).is_err());
+        let mut too_many = Settings::default();
+        too_many.categories = (0..13).map(|i| Category { name: format!("分类{i}"), color: "blue".into() }).collect();
+        assert!(store.update_settings(too_many).is_err());
+
+        // 事件分类保存
+        let mut ev = input("带分类", "2026-12-31");
+        ev.category = "工作".into();
+        let saved_ev = store.save_event(ev).unwrap();
+        assert_eq!(saved_ev.category, "工作");
+
+        // 备份和导出都不带 AI 密钥，但带上分类
+        let backup = store.create_backup().unwrap();
+        let export = dir.path().join("export.zip");
+        store.export_zip(&export).unwrap();
+        for path in [&backup, &export] {
+            let file = fs::File::open(path).unwrap();
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            let mut raw = String::new();
+            archive.by_name("settings.json").unwrap().read_to_string(&mut raw).unwrap();
+            assert!(!raw.contains("sk-secret-key"), "导出不应包含密钥");
+            assert!(raw.contains("工作"));
+            assert!(raw.contains("example.com/v1"));
+        }
+
+        // 导入：密钥为空沿用本机密钥；分类一起导入
+        let dir2 = tempdir().unwrap();
+        let mut store2 = Store::load_at(dir2.path().to_path_buf(), Some(dir2.path().to_path_buf()));
+        store2.update_settings(Settings { ai: AiSettings { api_key: "local-key".into(), ..Default::default() }, ..Default::default() }).unwrap();
+        store2.import_path(&export).unwrap();
+        assert_eq!(store2.settings.ai.api_key, "local-key");
+        assert_eq!(store2.settings.categories[0].name, "工作");
+        assert_eq!(store2.settings.ai.base_url, "https://example.com/v1");
+        assert_eq!(store2.list_events()[0].category, "工作");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import type { EventItem, Occurrence } from "./types";
+import { eventReminders } from "./ui";
 
 export const WEEKDAY_CODES = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
@@ -88,6 +89,47 @@ function mondayNumber(dateStr: string): number {
   return dayNumber(dateStr) - weekdayIndexMon(dateStr);
 }
 
+interface ByDayToken {
+  ordinal: number | null;
+  weekday: number;
+}
+
+function parseBydayToken(raw: string): ByDayToken | null {
+  const s = (raw || "").trim().toUpperCase();
+  if (s.length < 2) return null;
+  const code = s.slice(-2);
+  const weekday = WEEKDAY_CODES.indexOf(code);
+  if (weekday < 0) return null;
+  const num = s.slice(0, -2);
+  if (!num) return { ordinal: null, weekday };
+  if (!/^[+-]?\d$/.test(num)) return null;
+  const ordinal = Number(num);
+  if (ordinal === 0 || Math.abs(ordinal) > 5) return null;
+  return { ordinal, weekday };
+}
+
+function parseByday(list: string[] | undefined): ByDayToken[] {
+  const out: ByDayToken[] = [];
+  for (const raw of list || []) {
+    const t = parseBydayToken(raw);
+    if (t && !out.some((x) => x.ordinal === t.ordinal && x.weekday === t.weekday)) out.push(t);
+  }
+  return out;
+}
+
+function nthWeekdayOfMonth(d: Date, ordinal: number, weekday: number): boolean {
+  if (weekdayIndexMon(localDateStr(d)) !== weekday) return false;
+  const day = d.getDate();
+  if (ordinal > 0) return Math.floor((day - 1) / 7) + 1 === ordinal;
+  const dim = daysInMonth(d.getFullYear(), d.getMonth() + 1);
+  return Math.floor((dim - day) / 7) + 1 === -ordinal;
+}
+
+function matchesByday(cur: Date, byday: ByDayToken[]): boolean {
+  const wd = weekdayIndexMon(localDateStr(cur));
+  return byday.some((b) => (b.ordinal == null ? wd === b.weekday : nthWeekdayOfMonth(cur, b.ordinal, b.weekday)));
+}
+
 function matchesRule(ev: EventItem, start: string, d: string, interval: number): boolean {
   const startD = parseDateStr(start);
   const cur = parseDateStr(d);
@@ -100,13 +142,15 @@ function matchesRule(ev: EventItem, start: string, d: string, interval: number):
       const weeks = (mondayNumber(d) - mondayNumber(start)) / 7;
       if (weeks < 0 || weeks % interval !== 0) return false;
       const wd = weekdayIndexMon(d);
-      const byday = (ev.byday || []).map((x) => x.toUpperCase()).filter((x) => WEEKDAY_CODES.includes(x));
+      const byday = parseByday(ev.byday).filter((b) => b.ordinal == null);
       if (byday.length === 0) return wd === weekdayIndexMon(start);
-      return byday.includes(WEEKDAY_CODES[wd]);
+      return byday.some((b) => b.weekday === wd);
     }
     case "monthly": {
       const months = (cur.getFullYear() - startD.getFullYear()) * 12 + (cur.getMonth() - startD.getMonth());
       if (months < 0 || months % interval !== 0) return false;
+      const byday = parseByday(ev.byday);
+      if (byday.length) return matchesByday(cur, byday);
       const target = Math.min(startD.getDate(), daysInMonth(cur.getFullYear(), cur.getMonth() + 1));
       return cur.getDate() === target;
     }
@@ -114,6 +158,8 @@ function matchesRule(ev: EventItem, start: string, d: string, interval: number):
       const months = (cur.getFullYear() - startD.getFullYear()) * 12 + (cur.getMonth() - startD.getMonth());
       if (months < 0 || months % (12 * interval) !== 0) return false;
       if (cur.getMonth() !== startD.getMonth()) return false;
+      const byday = parseByday(ev.byday);
+      if (byday.length) return matchesByday(cur, byday);
       const target = Math.min(startD.getDate(), daysInMonth(cur.getFullYear(), cur.getMonth() + 1));
       return cur.getDate() === target;
     }
@@ -122,34 +168,47 @@ function matchesRule(ev: EventItem, start: string, d: string, interval: number):
   }
 }
 
+function cleanDateList(list: string[] | undefined): string[] {
+  return Array.from(new Set((list || []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)))).sort();
+}
+
 export function expandEventDates(ev: EventItem, from: string, to: string, max = 500): string[] {
   if (to < from || max <= 0) return [];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) return [];
+  const exdates = cleanDateList(ev.exdates);
+  const rdates = cleanDateList(ev.rdates);
   if (ev.repeat === "none" || !ev.repeat) {
-    return ev.date >= from && ev.date <= to ? [ev.date] : [];
+    const out = Array.from(new Set([ev.date, ...rdates]))
+      .filter((d) => d >= from && d <= to && !exdates.includes(d))
+      .sort();
+    return out.slice(0, max);
   }
   let end = to;
   if (ev.repeat_until && ev.repeat_until < end) end = ev.repeat_until;
-  if (ev.date > end) return [];
   const interval = Math.max(1, ev.repeat_interval || 1);
   const countLimit = ev.repeat_count && ev.repeat_count > 0 ? ev.repeat_count : Number.MAX_SAFE_INTEGER;
   const out: string[] = [];
-  let idx = 0;
-  let guard = 0;
-  let cur = ev.date;
-  while (cur <= end && guard < 200000) {
-    guard++;
-    if (matchesRule(ev, ev.date, cur, interval)) {
-      idx++;
-      if (idx > countLimit) break;
-      if (cur >= from) {
-        out.push(cur);
-        if (out.length >= max) break;
+  if (ev.date <= end) {
+    let idx = 0;
+    let guard = 0;
+    let cur = ev.date;
+    while (cur <= end && guard < 200000) {
+      guard++;
+      if (matchesRule(ev, ev.date, cur, interval)) {
+        idx++;
+        if (idx > countLimit) break;
+        if (cur >= from && !exdates.includes(cur)) {
+          out.push(cur);
+          if (out.length >= max) break;
+        }
       }
+      cur = addDaysStr(cur, 1);
     }
-    cur = addDaysStr(cur, 1);
   }
-  return out;
+  for (const d of rdates) {
+    if (d >= from && d <= to && !exdates.includes(d) && !out.includes(d)) out.push(d);
+  }
+  return Array.from(new Set(out)).sort().slice(0, max);
 }
 
 export function localDateTime(dateStr: string, minutes: number): Date {
@@ -172,7 +231,8 @@ function rfc3339Local(d: Date): string {
 
 export function occurrenceFromEvent(ev: EventItem, dateStr: string): Occurrence {
   let remindAt: string | null = null;
-  const off = remindOffsetMinutes(ev.remind);
+  const reminders = eventReminders(ev);
+  const off = reminders.length ? Math.max(...reminders) : remindOffsetMinutes(ev.remind);
   if (off != null) {
     const t = occurrenceStart(ev, dateStr);
     t.setMinutes(t.getMinutes() - off);
@@ -187,7 +247,9 @@ export function occurrenceFromEvent(ev: EventItem, dateStr: string): Occurrence 
     title: ev.title,
     notes: ev.notes,
     color: ev.color,
+    category: ev.category || "",
     remind: ev.remind,
+    reminders,
     repeat: ev.repeat,
     recurring: ev.repeat !== "none",
     remind_at: remindAt,

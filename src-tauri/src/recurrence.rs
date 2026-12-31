@@ -81,9 +81,53 @@ pub fn remind_offset_minutes(remind: &str) -> Option<i64> {
     }
 }
 
+/// 事件实际生效的提醒列表（提前分钟数，升序去重）。reminders 为空时回退到旧的单个 remind 字段。
+pub fn event_reminder_offsets(event: &Event) -> Vec<u32> {
+    let mut out: Vec<u32> = event
+        .reminders
+        .iter()
+        .copied()
+        .filter(|m| *m <= crate::models::MAX_REMINDER_MINUTES)
+        .collect();
+    if out.is_empty() {
+        if let Some(off) = remind_offset_minutes(&event.remind) {
+            if off >= 0 && off <= crate::models::MAX_REMINDER_MINUTES as i64 {
+                out.push(off as u32);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 把提醒列表折算回旧的单个 remind 字段（取提前最多的一档，不匹配预设时取最近的一档）。
+pub fn legacy_remind_from_offsets(offsets: &[u32]) -> String {
+    let Some(&max) = offsets.iter().max() else {
+        return "none".into();
+    };
+    let presets: [(u32, &str); 6] = [(0, "at"), (5, "5"), (15, "15"), (30, "30"), (60, "60"), (1440, "1440")];
+    let mut best = presets[0];
+    let mut best_diff = i64::MAX;
+    for item in presets {
+        let diff = (item.0 as i64 - max as i64).abs();
+        if diff <= best_diff {
+            best_diff = diff;
+            best = item;
+        }
+    }
+    best.1.to_string()
+}
+
+pub fn reminder_key(event: &Event, date: NaiveDate, offset: u32) -> String {
+    format!("{}@{}", occurrence_key(event, date), offset)
+}
+
+/// 取最早的一个提醒时间（提前最多的一档）。
 pub fn remind_at(event: &Event, date: NaiveDate) -> Option<DateTime<Local>> {
-    let offset = remind_offset_minutes(&event.remind)?;
-    Some(occurrence_start(event, date) - chrono::Duration::minutes(offset))
+    let offsets = event_reminder_offsets(event);
+    let offset = *offsets.iter().max()?;
+    Some(occurrence_start(event, date) - chrono::Duration::minutes(offset as i64))
 }
 
 pub fn occurrence_key(event: &Event, date: NaiveDate) -> String {
@@ -112,18 +156,63 @@ fn monday_of(d: NaiveDate) -> NaiveDate {
     d - chrono::Duration::days(d.weekday().num_days_from_monday() as i64)
 }
 
-fn parse_byday(byday: &[String]) -> Vec<u32> {
-    let mut out = Vec::new();
+/// BYDAY 里的一项：可选序数（2 = 第 2 个，-1 = 最后一个）+ 星期（0 = 周一 ... 6 = 周日）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByDay {
+    pub ordinal: Option<i32>,
+    pub weekday: u32,
+}
+
+/// 解析 BYDAY 项：MO、2TU、-1FR、+3WE。
+pub fn parse_byday_token(raw: &str) -> Option<ByDay> {
+    let s = raw.trim().to_uppercase();
+    if s.len() < 2 {
+        return None;
+    }
+    let (num, code) = s.split_at(s.len() - 2);
+    let weekday = WEEKDAY_CODES.iter().position(|c| *c == code)? as u32;
+    let ordinal = if num.is_empty() {
+        None
+    } else {
+        let n: i32 = num.parse().ok()?;
+        if n == 0 || n.abs() > 5 {
+            return None;
+        }
+        Some(n)
+    };
+    Some(ByDay { ordinal, weekday })
+}
+
+fn parse_byday(byday: &[String]) -> Vec<ByDay> {
+    let mut out: Vec<ByDay> = Vec::new();
     for raw in byday {
-        let code = raw.trim().to_uppercase();
-        if let Some(idx) = WEEKDAY_CODES.iter().position(|c| *c == code) {
-            let idx = idx as u32;
-            if !out.contains(&idx) {
-                out.push(idx);
+        if let Some(b) = parse_byday_token(raw) {
+            if !out.contains(&b) {
+                out.push(b);
             }
         }
     }
     out
+}
+
+fn nth_weekday_of_month(d: NaiveDate, ordinal: i32, weekday: u32) -> bool {
+    if d.weekday().num_days_from_monday() as u32 != weekday {
+        return false;
+    }
+    let day = d.day() as i32;
+    if ordinal > 0 {
+        (day - 1) / 7 + 1 == ordinal
+    } else {
+        let dim = days_in_month(d.year(), d.month()) as i32;
+        (dim - day) / 7 + 1 == -ordinal
+    }
+}
+
+fn matches_byday(d: NaiveDate, byday: &[ByDay]) -> bool {
+    byday.iter().any(|b| match b.ordinal {
+        Some(n) => nth_weekday_of_month(d, n, b.weekday),
+        None => d.weekday().num_days_from_monday() as u32 == b.weekday,
+    })
 }
 
 fn matches_rule(event: &Event, start: NaiveDate, d: NaiveDate, interval: i64) -> bool {
@@ -138,18 +227,22 @@ fn matches_rule(event: &Event, start: NaiveDate, d: NaiveDate, interval: i64) ->
             if weeks < 0 || weeks % interval != 0 {
                 return false;
             }
-            let byday = parse_byday(&event.byday);
+            let byday: Vec<ByDay> = parse_byday(&event.byday).into_iter().filter(|b| b.ordinal.is_none()).collect();
             let wd = d.weekday().num_days_from_monday() as u32;
             if byday.is_empty() {
                 wd == start.weekday().num_days_from_monday() as u32
             } else {
-                byday.contains(&wd)
+                byday.iter().any(|b| b.weekday == wd)
             }
         }
         "monthly" => {
             let months = (d.year() as i64 - start.year() as i64) * 12 + (d.month() as i64 - start.month() as i64);
             if months < 0 || months % interval != 0 {
                 return false;
+            }
+            let byday = parse_byday(&event.byday);
+            if !byday.is_empty() {
+                return matches_byday(d, &byday);
             }
             let target_day = start.day().min(days_in_month(d.year(), d.month()));
             d.day() == target_day
@@ -162,6 +255,10 @@ fn matches_rule(event: &Event, start: NaiveDate, d: NaiveDate, interval: i64) ->
             if d.month() != start.month() {
                 return false;
             }
+            let byday = parse_byday(&event.byday);
+            if !byday.is_empty() {
+                return matches_byday(d, &byday);
+            }
             let target_day = start.day().min(days_in_month(d.year(), d.month()));
             d.day() == target_day
         }
@@ -169,7 +266,14 @@ fn matches_rule(event: &Event, start: NaiveDate, d: NaiveDate, interval: i64) ->
     }
 }
 
-/// 展开事件在 [from, to] 内的发生日期，最多 max 个。
+fn date_set(list: &[String]) -> Vec<NaiveDate> {
+    let mut out: Vec<NaiveDate> = list.iter().filter_map(|s| parse_date(s).ok()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 展开事件在 [from, to] 内的发生日期，最多 max 个。会跳过 exdates，并合并 rdates。
 pub fn expand_event_dates(event: &Event, from: NaiveDate, to: NaiveDate, max: usize) -> Vec<NaiveDate> {
     if max == 0 || to < from {
         return Vec::new();
@@ -177,11 +281,18 @@ pub fn expand_event_dates(event: &Event, from: NaiveDate, to: NaiveDate, max: us
     let Ok(start) = parse_date(&event.date) else {
         return Vec::new();
     };
+    let exdates = date_set(&event.exdates);
+    let rdates = date_set(&event.rdates);
     if event.repeat == "none" || event.repeat.is_empty() {
-        if start >= from && start <= to {
-            return vec![start];
+        let mut out: Vec<NaiveDate> = Vec::new();
+        for d in std::iter::once(start).chain(rdates.into_iter()) {
+            if d >= from && d <= to && !exdates.contains(&d) && !out.contains(&d) {
+                out.push(d);
+            }
         }
-        return Vec::new();
+        out.sort();
+        out.truncate(max);
+        return out;
     }
     let until = event
         .repeat_until
@@ -193,35 +304,43 @@ pub fn expand_event_dates(event: &Event, from: NaiveDate, to: NaiveDate, max: us
             end = u;
         }
     }
-    if start > end {
-        return Vec::new();
-    }
     let interval = event.repeat_interval.max(1) as i64;
     let count_limit = match event.repeat_count {
         Some(0) => 1,
         Some(c) => c,
         None => u32::MAX,
     };
-    let mut out = Vec::new();
-    let mut idx: u32 = 0;
-    let mut d = start;
-    let mut guard = 0usize;
-    while d <= end && guard < 200_000 {
-        guard += 1;
-        if matches_rule(event, start, d, interval) {
-            idx += 1;
-            if idx > count_limit {
-                break;
-            }
-            if d >= from {
-                out.push(d);
-                if out.len() >= max {
+    let mut out: Vec<NaiveDate> = Vec::new();
+    if start <= end {
+        let mut idx: u32 = 0;
+        let mut d = start;
+        let mut guard = 0usize;
+        while d <= end && guard < 200_000 {
+            guard += 1;
+            if matches_rule(event, start, d, interval) {
+                idx += 1;
+                if idx > count_limit {
                     break;
                 }
+                if d >= from && !exdates.contains(&d) {
+                    out.push(d);
+                    if out.len() >= max {
+                        break;
+                    }
+                }
             }
+            d += chrono::Duration::days(1);
         }
-        d += chrono::Duration::days(1);
     }
+    // RDATE 额外加入的日期，不受 RRULE 的 COUNT / UNTIL 限制，但同样跳过 EXDATE
+    for d in rdates {
+        if d >= from && d <= to && !exdates.contains(&d) && !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(max);
     out
 }
 
@@ -257,6 +376,10 @@ mod tests {
             repeat_until: until.map(|s| s.to_string()),
             repeat_count: None,
             byday: Vec::new(),
+            category: String::new(),
+            reminders: Vec::new(),
+            exdates: Vec::new(),
+            rdates: Vec::new(),
             reminded_keys: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -337,5 +460,90 @@ mod tests {
         assert_eq!(dt.hour(), 8);
         assert_eq!(dt.minute(), 45);
         assert_eq!(occurrence_key(&e, d("2026-12-31")), "2026-12-31T09:00");
+    }
+
+    #[test]
+    fn exdates_skip_single_occurrence() {
+        let mut e = ev("2026-12-01", "daily", 1, Some("2026-12-05"));
+        e.exdates = vec!["2026-12-03".into()];
+        let got = expand_event_dates(&e, d("2026-12-01"), d("2026-12-10"), 50);
+        assert_eq!(
+            got,
+            vec![d("2026-12-01"), d("2026-12-02"), d("2026-12-04"), d("2026-12-05")]
+        );
+        // 单次事件也可以被 exdate 排除
+        let mut single = ev("2026-12-01", "none", 1, None);
+        single.exdates = vec!["2026-12-01".into()];
+        assert!(expand_event_dates(&single, d("2026-12-01"), d("2026-12-31"), 50).is_empty());
+    }
+
+    #[test]
+    fn rdates_add_extra_dates() {
+        let mut e = ev("2026-12-01", "weekly", 1, Some("2026-12-15"));
+        e.rdates = vec!["2026-12-10".into(), "2026-12-20".into()];
+        let got = expand_event_dates(&e, d("2026-12-01"), d("2026-12-31"), 50);
+        assert_eq!(
+            got,
+            vec![
+                d("2026-12-01"),
+                d("2026-12-08"),
+                d("2026-12-10"),
+                d("2026-12-15"),
+                d("2026-12-20")
+            ]
+        );
+        // RDATE 也受 EXDATE 排除
+        e.exdates = vec!["2026-12-10".into()];
+        let got = expand_event_dates(&e, d("2026-12-01"), d("2026-12-31"), 50);
+        assert!(!got.contains(&d("2026-12-10")));
+        // 无重复规则的事件也能用 RDATE 追加日期
+        let mut single = ev("2026-12-01", "none", 1, None);
+        single.rdates = vec!["2026-12-05".into()];
+        assert_eq!(
+            expand_event_dates(&single, d("2026-12-01"), d("2026-12-31"), 50),
+            vec![d("2026-12-01"), d("2026-12-05")]
+        );
+    }
+
+    #[test]
+    fn ordinal_byday_monthly_and_yearly() {
+        // 2026-01-01 是周四；每月第 2 个周二
+        let mut e = ev("2026-01-01", "monthly", 1, Some("2026-03-31"));
+        e.byday = vec!["2TU".into()];
+        let got = expand_event_dates(&e, d("2026-01-01"), d("2026-03-31"), 50);
+        assert_eq!(got, vec![d("2026-01-13"), d("2026-02-10"), d("2026-03-10")]);
+
+        // 每月最后一个周五
+        let mut last = ev("2026-01-01", "monthly", 1, Some("2026-03-31"));
+        last.byday = vec!["-1FR".into()];
+        let got = expand_event_dates(&last, d("2026-01-01"), d("2026-03-31"), 50);
+        assert_eq!(got, vec![d("2026-01-30"), d("2026-02-27"), d("2026-03-27")]);
+
+        // 每年 11 月的第 4 个周四（起始月按事件日期所在月份）
+        let mut yearly = ev("2026-11-01", "yearly", 1, None);
+        yearly.byday = vec!["4TH".into()];
+        let got = expand_event_dates(&yearly, d("2026-01-01"), d("2027-12-31"), 50);
+        assert_eq!(got, vec![d("2026-11-26"), d("2027-11-25")]);
+    }
+
+    #[test]
+    fn multiple_reminders_and_legacy_fallback() {
+        let mut e = ev("2026-12-31", "none", 1, None);
+        e.remind = "none".into();
+        e.reminders = vec![1440, 15, 15];
+        assert_eq!(event_reminder_offsets(&e), vec![15, 1440]);
+        // 最早的提醒时间：提前 1 天
+        let dt = remind_at(&e, d("2026-12-31")).unwrap();
+        assert_eq!(dt.hour(), 9);
+        assert_eq!(dt.minute(), 0);
+        assert_eq!(dt.day(), 30);
+        assert_eq!(reminder_key(&e, d("2026-12-31"), 15), "2026-12-31T09:00@15");
+        // 旧数据只有 remind 字段时也能生效
+        let mut old = ev("2026-12-31", "none", 1, None);
+        old.remind = "15".into();
+        assert_eq!(event_reminder_offsets(&old), vec![15]);
+        assert_eq!(legacy_remind_from_offsets(&[15, 1440]), "1440");
+        assert_eq!(legacy_remind_from_offsets(&[]), "none");
+        assert_eq!(legacy_remind_from_offsets(&[10]), "15");
     }
 }

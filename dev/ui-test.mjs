@@ -96,7 +96,7 @@ try {
   await page.fill(".in-start", "08:15");
   await page.fill(".in-end", "09:15");
   await page.click('.swatch[data-color="green"]');
-  await page.selectOption(".in-remind", "15");
+  await page.check('.in-remind[value="15"]');
   await page.selectOption(".in-repeat", "weekly");
   await page.waitForTimeout(100);
   check(await page.locator(".byday-row").isVisible(), "选择每周后出现星期选择");
@@ -123,10 +123,10 @@ try {
   await page.waitForTimeout(300);
   check((await page.locator(".day-list").textContent()).includes("自动测试事件（改）"), "编辑事件后列表更新");
 
-  // 删除事件
+  // 删除事件（重复事件先选范围）
   await page.click(`.day-list [data-act="del"][data-id="${newId}"]`);
-  await page.waitForSelector(".modal-box [data-v=\"1\"]");
-  await page.click('.modal-box [data-v="1"]');
+  await page.waitForSelector('.modal-box [data-v="series"]');
+  await page.click('.modal-box [data-v="series"]');
   await page.waitForTimeout(350);
   const deleted = await page.evaluate((id) => !JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.some((e) => e.id === id), newId);
   check(deleted, "删除事件后本地数据移除");
@@ -159,6 +159,31 @@ try {
   await page.fill("#event-search", "");
   await page.waitForTimeout(450);
   check((await page.locator(".ev-item").count()) === allCount, "清空搜索恢复全部事件");
+
+  // 分类筛选
+  check((await page.locator(".ev-filters .filter-chip").count()) >= 4, "事件页显示分类筛选");
+  await page.click('.filter-chip[data-cat="工作"]');
+  await page.waitForTimeout(200);
+  check((await page.locator(".ev-item").count()) === 3, "按「工作」分类筛选出 3 个事件");
+  await page.click('.filter-chip[data-cat="__none__"]');
+  await page.waitForTimeout(200);
+  check((await page.locator(".ev-item").count()) === 0, "按「未分类」筛选没有事件");
+  await page.click('.filter-chip[data-cat=""]');
+  await page.waitForTimeout(200);
+  check((await page.locator(".ev-item").count()) === allCount, "切回「全部」分类");
+
+  // AI 新建：mock 返回固定结果并填入表单
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
+  await page.click('.ai-modal [data-v="go"]');
+  await page.waitForSelector(".ev-modal");
+  check((await page.locator(".ev-modal .in-title").inputValue()) === "开会", "AI 新建预填标题");
+  check((await page.locator(".ev-modal .in-date").inputValue()) === localDate(1), "AI 新建预填明天日期");
+  check((await page.locator(".ev-modal .in-start").inputValue()) === "15:00", "AI 新建预填开始时间");
+  check(await page.locator('.ev-modal .in-remind[value="15"]').isChecked(), "AI 新建预填提醒");
+  await page.click('.ev-modal [data-v="cancel"]');
+  await page.waitForSelector(".ev-modal", { state: "detached" });
 
   // 5. 挂件窗口
   const wctx = await browser.newContext({ viewport: { width: 340, height: 440 } });
@@ -193,6 +218,36 @@ try {
   await widget.screenshot({ path: join(SHOTS, "01-widget.png") });
   await widget.close();
   await wctx.close();
+
+  // 5.5 重复事件单次例外：只改这一次 / 只删这一次
+  await page.click('.nav-item[data-tab="calendar"]');
+  await page.waitForSelector(".cal-grid");
+  await page.click('.cal-cell[data-date="' + localDate(0) + '"]');
+  await page.waitForTimeout(200);
+  await page.locator(".day-item", { hasText: "每周复盘" }).locator('[data-act="edit"]').click();
+  await page.waitForSelector(".ev-modal");
+  check((await page.locator(".ev-modal .in-scope").count()) === 2, "编辑重复事件出现单次 / 系列选择");
+  await page.check('.ev-modal .in-scope[value="single"]');
+  await page.fill(".ev-modal .in-title", "每周复盘（这次）");
+  await page.click('.ev-modal [data-v="save"]');
+  await page.waitForSelector(".ev-modal", { state: "detached" });
+  await page.waitForTimeout(350);
+  const afterSingle = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events);
+  const series = afterSingle.find((e) => e.title === "每周复盘");
+  const override = afterSingle.find((e) => e.title === "每周复盘（这次）");
+  check(!!series && (series.exdates || []).includes(localDate(0)), "只改这一次：系列里排除该日期");
+  check(!!override && override.date === localDate(0) && override.repeat === "none", "只改这一次：新建一次性事件");
+  check((await page.locator(".day-list").textContent()).includes("每周复盘（这次）"), "选中日列表显示修改后的事件");
+
+  await page.locator(".day-item", { hasText: "交房租" }).locator('[data-act="del"]').click();
+  await page.waitForSelector('.modal-box [data-v="single"]');
+  check((await page.locator('.modal-box [data-v="series"]').count()) === 1, "删除重复事件提供只删这一次 / 删整个系列");
+  await page.click('.modal-box [data-v="single"]');
+  await page.waitForTimeout(350);
+  const afterDelete = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events);
+  const rent = afterDelete.find((e) => e.title === "交房租");
+  check(!!rent && (rent.exdates || []).includes(localDate(0)), "只删这一次：往系列 exdates 加该日期");
+  check(!(await page.locator(".day-list").textContent()).includes("交房租"), "选中日列表不再显示被删的那一次");
 
   // 6. 设置窗口
   const settings = await ctx.newPage();
@@ -230,7 +285,8 @@ try {
   await settings.click('.tab[data-tab="data"]');
   await settings.waitForSelector(".stat-grid");
   await settings.waitForTimeout(250);
-  check((await settings.locator("#st-events").textContent()).includes("6"), "数据页显示事件数");
+  const evCount = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.length);
+  check((await settings.locator("#st-events").textContent()).includes(String(evCount)), "数据页显示事件数");
   check((await settings.locator(".path-text").first().textContent()).includes("桌面日程"), "数据页显示数据路径");
   await settings.click('[data-act="backup-now"]');
   await settings.waitForTimeout(250);

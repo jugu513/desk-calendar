@@ -93,6 +93,73 @@ export const REMIND_LABELS: Record<string, string> = {
   "1440": "提前 1 天",
 };
 
+export const REMIND_PRESETS: number[] = [0, 5, 15, 30, 60, 1440];
+
+export function remindOffsetFromLegacy(remind: string): number | null {
+  switch (remind) {
+    case "at":
+      return 0;
+    case "5":
+      return 5;
+    case "15":
+      return 15;
+    case "30":
+      return 30;
+    case "60":
+      return 60;
+    case "1440":
+      return 1440;
+    default:
+      return null;
+  }
+}
+
+export function eventReminders(ev: { remind: string; reminders?: number[] }): number[] {
+  const list = (ev.reminders || [])
+    .filter((m) => Number.isFinite(m) && m >= 0)
+    .map((m) => Math.round(m))
+    .filter((m) => m <= 7 * 1440);
+  if (!list.length) {
+    const off = remindOffsetFromLegacy(ev.remind);
+    if (off != null) list.push(off);
+  }
+  return Array.from(new Set(list)).sort((a, b) => a - b);
+}
+
+export function reminderLabel(minutes: number): string {
+  const m = Math.round(minutes);
+  if (m <= 0) return "事件开始时";
+  if (m === 1440) return "提前 1 天";
+  if (m % 1440 === 0) return `提前 ${m / 1440} 天`;
+  if (m % 60 === 0) return `提前 ${m / 60} 小时`;
+  return `提前 ${m} 分钟`;
+}
+
+export function remindersLabel(ev: { remind: string; reminders?: number[] }): string {
+  const list = eventReminders(ev);
+  return list.length ? list.map(reminderLabel).join("、") : "";
+}
+
+export function nearestRemindPreset(minutes: number): number {
+  let best = REMIND_PRESETS[0];
+  let diff = Number.POSITIVE_INFINITY;
+  for (const p of REMIND_PRESETS) {
+    const d = Math.abs(p - minutes);
+    if (d < diff) {
+      diff = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+export function legacyRemindFromOffsets(offsets: number[]): string {
+  if (!offsets.length) return "none";
+  const max = Math.max(...offsets);
+  const preset = nearestRemindPreset(max);
+  return preset === 0 ? "at" : String(preset);
+}
+
 export const REPEAT_LABELS: Record<string, string> = {
   none: "不重复",
   daily: "每天",
@@ -127,6 +194,7 @@ export function iconSvg(name: string, size = 16): string {
     folder: '<path d="M1.8 4.2h4.4l1.2 1.5h6.8v7.5H1.8V4.2Z"/>',
     clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>',
     external: '<path d="M9 2.5h4.5V7M13.5 2.5L7 9M11 9.5v3.5H3V5h3.5"/>',
+    ai: '<path d="M8 1.8l1.7 4.1 4.5.4-3.4 2.9 1 4.4L8 11.3l-3.8 2.3 1-4.4L1.8 6.3l4.5-.4L8 1.8Z"/>',
   };
   return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ""}</svg>`;
 }

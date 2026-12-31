@@ -7,6 +7,10 @@ pub const DEFAULT_W: u32 = 340;
 pub const DEFAULT_H: u32 = 440;
 pub const DEFAULT_REMIND: &str = "none";
 pub const DEFAULT_REPEAT: &str = "none";
+pub const MAX_CATEGORIES: usize = 12;
+pub const MAX_CATEGORY_NAME: usize = 20;
+/// 单个提醒最多提前 7 天
+pub const MAX_REMINDER_MINUTES: u32 = 7 * 1440;
 
 fn default_version() -> u32 {
     1
@@ -37,6 +41,47 @@ fn default_repeat() -> String {
 }
 fn default_interval() -> u32 {
     1
+}
+
+/// 事件分类：名称 + 颜色（颜色用事件调色板的 key）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Category {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_color")]
+    pub color: String,
+}
+
+pub fn default_categories() -> Vec<Category> {
+    vec![
+        Category { name: "工作".into(), color: "blue".into() },
+        Category { name: "生活".into(), color: "green".into() },
+        Category { name: "重要".into(), color: "pink".into() },
+    ]
+}
+
+/// AI 设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -81,10 +126,22 @@ pub struct Event {
     pub repeat_until: Option<String>,
     #[serde(default)]
     pub repeat_count: Option<u32>,
-    /// 周重复的星期（MO, TU, ...）
+    /// 周重复的星期（MO, TU, ...）；每月 / 每年可带序数（2TU、-1FR）
     #[serde(default)]
     pub byday: Vec<String>,
-    /// 已提醒过的发生时间键（date + T + time）
+    /// 分类名称，空 = 未分类
+    #[serde(default)]
+    pub category: String,
+    /// 多个提醒（提前分钟数，0 = 事件开始时）；为空时回退到旧的 remind 字段
+    #[serde(default)]
+    pub reminders: Vec<u32>,
+    /// 重复例外日期 YYYY-MM-DD（跳过这些天）
+    #[serde(default)]
+    pub exdates: Vec<String>,
+    /// 额外重复日期 YYYY-MM-DD（RDATE）
+    #[serde(default)]
+    pub rdates: Vec<String>,
+    /// 已提醒过的发生时间键（date + T + time + @提前分钟）
     #[serde(default)]
     pub reminded_keys: Vec<String>,
     #[serde(default)]
@@ -129,6 +186,14 @@ pub struct EventInput {
     pub repeat_count: Option<u32>,
     #[serde(default)]
     pub byday: Vec<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub reminders: Vec<u32>,
+    #[serde(default)]
+    pub exdates: Vec<String>,
+    #[serde(default)]
+    pub rdates: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -141,7 +206,9 @@ pub struct Occurrence {
     pub title: String,
     pub notes: String,
     pub color: String,
+    pub category: String,
     pub remind: String,
+    pub reminders: Vec<u32>,
     pub repeat: String,
     pub recurring: bool,
     pub remind_at: Option<String>,
@@ -177,6 +244,10 @@ pub struct Settings {
     pub calendar_visible: bool,
     #[serde(default)]
     pub calendar_window: Option<WindowState>,
+    #[serde(default = "default_categories")]
+    pub categories: Vec<Category>,
+    #[serde(default)]
+    pub ai: AiSettings,
 }
 
 impl Default for Settings {
@@ -191,8 +262,30 @@ impl Default for Settings {
             last_backup: None,
             calendar_visible: true,
             calendar_window: None,
+            categories: default_categories(),
+            ai: AiSettings::default(),
         }
     }
+}
+
+/// AI 自然语言新建事件解析结果
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ParsedEvent {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub start_time: String,
+    #[serde(default)]
+    pub end_time: String,
+    #[serde(default)]
+    pub all_day: bool,
+    /// 提前多少分钟提醒；null 表示不提醒，0 表示事件开始时
+    #[serde(default)]
+    pub reminder_minutes: Option<i64>,
+    #[serde(default)]
+    pub recurrence: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

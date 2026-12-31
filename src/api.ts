@@ -57,6 +57,7 @@ export const api = {
   },
   takeManagerAction: () => call<T.ManagerAction | null>("take_manager_action"),
   takeSettingsTab: () => call<string | null>("take_settings_tab"),
+  parseEventNl: (text: string) => call<T.ParsedEvent>("parse_event_nl", { text }),
   quitApp: () => call<void>("quit_app"),
   uninstallApp: (deleteData: boolean) => call<void>("uninstall_app", { deleteData }),
   async pickImportPath(kind: "zip" | "ics" | "all" = "all"): Promise<string | null> {

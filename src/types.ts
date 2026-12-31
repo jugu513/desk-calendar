@@ -22,6 +22,10 @@ export interface EventItem {
   repeat_until: string | null;
   repeat_count: number | null;
   byday: string[];
+  category: string;
+  reminders: number[];
+  exdates: string[];
+  rdates: string[];
   reminded_keys: string[];
   created_at: string;
   updated_at: string;
@@ -42,6 +46,10 @@ export interface EventInput {
   repeat_until?: string | null;
   repeat_count?: number | null;
   byday?: string[];
+  category?: string;
+  reminders?: number[];
+  exdates?: string[];
+  rdates?: string[];
 }
 
 export interface Occurrence {
@@ -53,10 +61,34 @@ export interface Occurrence {
   title: string;
   notes: string;
   color: string;
+  category: string;
   remind: string;
+  reminders: number[];
   repeat: string;
   recurring: boolean;
   remind_at: string | null;
+}
+
+export interface Category {
+  name: string;
+  color: string;
+}
+
+export interface AiSettings {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
+export interface ParsedEvent {
+  title: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  all_day: boolean;
+  reminder_minutes: number | null;
+  recurrence: string;
 }
 
 export interface Settings {
@@ -69,6 +101,8 @@ export interface Settings {
   last_backup: string | null;
   calendar_visible: boolean;
   calendar_window: WindowState | null;
+  categories: Category[];
+  ai: AiSettings;
 }
 
 export interface HolidayDay {

@@ -1,5 +1,6 @@
 import type * as T from "./types";
 import { addDaysStr, localDateStr, occurrenceFromEvent, occurrencesForRange } from "./recurrence";
+import { legacyRemindFromOffsets, remindOffsetFromLegacy } from "./ui";
 
 const KEY = "deskcalendar-mock-v1";
 const ACTION_KEY = "deskcalendar-mock-action";
@@ -37,6 +38,18 @@ function nowIso(): string {
   return `${local}${sign}${pad(off / 60)}:${pad(off % 60)}`;
 }
 
+function defaultCategories(): T.Category[] {
+  return [
+    { name: "工作", color: "blue" },
+    { name: "生活", color: "green" },
+    { name: "重要", color: "pink" },
+  ];
+}
+
+function defaultAi(): T.AiSettings {
+  return { enabled: true, base_url: "", model: "", api_key: "" };
+}
+
 function defaultSettings(): T.Settings {
   return {
     version: 1,
@@ -48,6 +61,8 @@ function defaultSettings(): T.Settings {
     last_backup: null,
     calendar_visible: true,
     calendar_window: null,
+    categories: defaultCategories(),
+    ai: defaultAi(),
   };
 }
 
@@ -87,6 +102,10 @@ function seedEvents(): T.EventItem[] {
     repeat_until: null,
     repeat_count: null,
     byday: [],
+    category: "",
+    reminders: [],
+    exdates: [],
+    rdates: [],
     reminded_keys: [],
     created_at: now,
     updated_at: now,
@@ -104,6 +123,7 @@ function seedEvents(): T.EventItem[] {
       remind: "15",
       repeat: "weekly",
       repeat_until: addDaysStr(today, 60),
+      category: "工作",
     }),
     mk({
       id: "ev-seed-2",
@@ -116,6 +136,7 @@ function seedEvents(): T.EventItem[] {
       color: "orange",
       remind: "at",
       repeat: "monthly",
+      category: "生活",
     }),
     mk({
       id: "ev-seed-3",
@@ -126,6 +147,7 @@ function seedEvents(): T.EventItem[] {
       notes: "带上需求文档和原型",
       color: "blue",
       remind: "30",
+      category: "工作",
     }),
     mk({
       id: "ev-seed-4",
@@ -135,6 +157,7 @@ function seedEvents(): T.EventItem[] {
       end_time: "20:00",
       color: "purple",
       repeat: "weekly",
+      category: "生活",
     }),
     mk({
       id: "ev-seed-5",
@@ -147,6 +170,7 @@ function seedEvents(): T.EventItem[] {
       color: "pink",
       remind: "1440",
       repeat: "yearly",
+      category: "重要",
     }),
     mk({
       id: "ev-seed-6",
@@ -156,6 +180,7 @@ function seedEvents(): T.EventItem[] {
       end_time: "11:30",
       color: "yellow",
       remind: "60",
+      category: "工作",
     }),
   ];
 }
@@ -169,8 +194,18 @@ function load(): MockState {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as MockState;
-      parsed.settings = { ...defaultSettings(), ...parsed.settings };
+      const defs = defaultSettings();
+      parsed.settings = { ...defs, ...parsed.settings };
+      parsed.settings.ai = { ...defs.ai, ...(parsed.settings.ai || {}) };
+      parsed.settings.categories = Array.isArray(parsed.settings.categories) ? parsed.settings.categories : defs.categories;
       parsed.holidays = parsed.holidays && parsed.holidays.days ? parsed.holidays : sampleHolidays();
+      parsed.events = (parsed.events || []).map((e) => ({
+        ...e,
+        category: e.category || "",
+        reminders: Array.isArray(e.reminders) ? e.reminders : [],
+        exdates: Array.isArray(e.exdates) ? e.exdates : [],
+        rdates: Array.isArray(e.rdates) ? e.rdates : [],
+      }));
       return parsed;
     }
   } catch {
@@ -200,7 +235,6 @@ function mockPaths(): T.PathsInfo {
 const COLORS = ["orange", "yellow", "green", "blue", "purple", "pink", "gray"];
 const REMINDS = ["none", "at", "5", "15", "30", "60", "1440"];
 const REPEATS = ["none", "daily", "weekly", "monthly", "yearly"];
-const BYDAY = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 function validColor(c: string): string {
   return COLORS.includes(c) ? c : "orange";
@@ -231,12 +265,48 @@ function scheduleChanged(a: T.EventItem, b: T.EventItem): boolean {
     a.start_time !== b.start_time ||
     a.end_time !== b.end_time ||
     a.remind !== b.remind ||
+    JSON.stringify(a.reminders || []) !== JSON.stringify(b.reminders || []) ||
     a.repeat !== b.repeat ||
     a.repeat_interval !== b.repeat_interval ||
     (a.repeat_until || "") !== (b.repeat_until || "") ||
     a.repeat_count !== b.repeat_count ||
     JSON.stringify(a.byday) !== JSON.stringify(b.byday)
   );
+}
+
+const BYDAY_RE = /^([+-]?[1-5])?(MO|TU|WE|TH|FR|SA|SU)$/;
+
+function cleanByday(list: unknown, repeat: string): string[] {
+  if (!["weekly", "monthly", "yearly"].includes(repeat)) return [];
+  const out: string[] = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const code = String(raw).trim().toUpperCase();
+    const m = BYDAY_RE.exec(code);
+    if (!m) continue;
+    if (repeat === "weekly" && m[1]) continue;
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+function cleanDateList(list: unknown): string[] {
+  const arr = (Array.isArray(list) ? list : []).map((x) => String(x).trim()).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x));
+  return Array.from(new Set(arr)).sort();
+}
+
+function cleanReminders(list: unknown, legacyRemind: string): number[] {
+  const arr = (Array.isArray(list) ? list : [])
+    .map((x) => Math.round(Number(x)))
+    .filter((x) => Number.isFinite(x) && x >= 0 && x <= 7 * 1440);
+  if (!arr.length) {
+    const off = remindOffsetFromLegacy(legacyRemind);
+    if (off != null) arr.push(off);
+  }
+  return Array.from(new Set(arr)).sort((a, b) => a - b);
+}
+
+function cleanCategory(raw: unknown): string {
+  return String(raw ?? "").trim().slice(0, 20);
 }
 
 function sortedEvents(events: T.EventItem[]): T.EventItem[] {
@@ -277,13 +347,18 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         if (rawEnd && !end) throw new Error("结束时间格式应为 HH:MM");
         if (!end || end === start) end = addHour(start);
       }
-      const remind = REMINDS.includes(inp.remind) ? inp.remind : "none";
+      const legacyRemind = REMINDS.includes(inp.remind) ? inp.remind : "none";
+      const reminders = cleanReminders(inp.reminders, legacyRemind);
+      const remind = legacyRemindFromOffsets(reminders);
       const repeat = REPEATS.includes(inp.repeat) ? inp.repeat : "none";
       const interval = Math.min(1000, Math.max(1, Number(inp.repeat_interval) || 1));
       let until = inp.repeat_until ? String(inp.repeat_until).trim() : "";
       if (repeat === "none") until = "";
       else if (until && until < String(inp.date)) throw new Error("重复截止日期不能早于事件日期");
-      const byday = repeat === "weekly" ? Array.from(new Set((inp.byday || []).map((x) => String(x).toUpperCase()).filter((x) => BYDAY.includes(x)))) : [];
+      const byday = cleanByday(inp.byday, repeat);
+      const exdates = repeat === "none" ? [] : cleanDateList(inp.exdates);
+      const rdates = cleanDateList(inp.rdates);
+      const category = cleanCategory(inp.category);
       const color = validColor(inp.color || "orange");
       const notes = String(inp.notes || "").trimEnd();
       const now = nowIso();
@@ -301,11 +376,15 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
           notes,
           color,
           remind,
+          reminders,
           repeat,
           repeat_interval: interval,
           repeat_until: until || null,
           repeat_count: repeat === "none" ? null : inp.repeat_count && inp.repeat_count > 0 ? inp.repeat_count : null,
           byday,
+          category,
+          exdates,
+          rdates,
           updated_at: now,
         };
         if (scheduleChanged(old, next)) next.reminded_keys = [];
@@ -324,11 +403,15 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         notes,
         color,
         remind,
+        reminders,
         repeat,
         repeat_interval: interval,
         repeat_until: until || null,
         repeat_count: repeat === "none" ? null : inp.repeat_count && inp.repeat_count > 0 ? inp.repeat_count : null,
         byday,
+        category,
+        exdates,
+        rdates,
         reminded_keys: [],
         created_at: now,
         updated_at: now,
@@ -392,10 +475,46 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       incoming.calendar_visible = old.calendar_visible;
       incoming.backup_keep = Math.min(100, Math.max(1, incoming.backup_keep || 10));
       if (!["light", "dark", "system"].includes(incoming.theme)) incoming.theme = "system";
+      const cats: T.Category[] = [];
+      for (const c of incoming.categories || []) {
+        const name = String(c?.name || "").trim();
+        if (!name) continue;
+        if (name.length > 20) throw new Error("分类名称太长（最多 20 字）");
+        if (cats.some((x) => x.name === name)) continue;
+        if (cats.length >= 12) throw new Error("分类最多 12 个");
+        cats.push({ name, color: validColor(String(c?.color || "orange")) });
+      }
+      incoming.categories = cats;
+      const ai = { ...defaultAi(), ...(incoming.ai || {}) };
+      ai.enabled = ai.enabled !== false;
+      ai.base_url = String(ai.base_url || "").trim().replace(/\/+$/, "");
+      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 接口地址要以 http:// 或 https:// 开头");
+      if (ai.base_url.length > 300) throw new Error("AI 接口地址太长");
+      ai.model = String(ai.model || "").trim();
+      if (ai.model.length > 60) throw new Error("AI 模型名太长，最多 60 个字符");
+      ai.api_key = String(ai.api_key || "").trim();
+      if (ai.api_key.length > 200) throw new Error("AI 密钥太长");
+      incoming.ai = ai;
       s.settings = incoming;
       save(s);
       emit("settings-changed", s.settings);
       return s.settings;
+    }
+    case "parse_event_nl": {
+      const text = String(args.text || "").trim();
+      if (!text) throw new Error("先输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
+      if (text.length > 500) throw new Error("这句话太长了，最多 500 字");
+      const today = localDateStr(new Date());
+      const result: T.ParsedEvent = {
+        title: text.includes("评审") ? "项目评审" : "开会",
+        date: text.includes("今天") ? today : addDaysStr(today, 1),
+        start_time: "15:00",
+        end_time: "16:00",
+        all_day: false,
+        reminder_minutes: text.includes("不提醒") ? null : 15,
+        recurrence: text.includes("每天") ? "daily" : "none",
+      };
+      return result;
     }
     case "get_hotkey_errors":
       return [];

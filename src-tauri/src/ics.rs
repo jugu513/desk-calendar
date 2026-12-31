@@ -1,7 +1,7 @@
-use crate::models::{valid_color, Event, DEFAULT_COLOR};
+use crate::models::{valid_color, Event, DEFAULT_COLOR, MAX_REMINDER_MINUTES};
 use crate::recurrence::{
-    effective_start_minutes, end_minutes, format_minutes, local_datetime, parse_date, parse_time,
-    remind_offset_minutes,
+    effective_start_minutes, end_minutes, event_reminder_offsets, format_minutes, legacy_remind_from_offsets,
+    local_datetime, parse_byday_token, parse_date, parse_time,
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
@@ -169,13 +169,11 @@ fn parse_rrule(raw: &str) -> ParsedRrule {
                 let mut days = Vec::new();
                 for item in val.split(',') {
                     let code = item.trim().to_uppercase();
-                    // 带序数的写法（如 2MO）不支持，跳过
-                    if code.chars().any(|c| c.is_ascii_digit()) {
+                    // 支持普通星期（MO）和带序数的写法（2TU、-1FR）
+                    if parse_byday_token(&code).is_none() {
                         continue;
                     }
-                    if matches!(code.as_str(), "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU")
-                        && !days.contains(&code)
-                    {
+                    if !days.contains(&code) {
                         days.push(code);
                     }
                 }
@@ -207,31 +205,12 @@ fn parse_rrule(raw: &str) -> ParsedRrule {
         out.byday.clear();
         out.until = None;
         out.count = None;
-    } else if out.repeat != "weekly" {
-        out.byday.clear();
+    } else if out.repeat == "weekly" {
+        // 每周重复只保留不带序数的星期
+        out.byday
+            .retain(|c| parse_byday_token(c).map(|b| b.ordinal.is_none()).unwrap_or(false));
     }
     out
-}
-
-fn map_remind_offset(minutes: i64) -> String {
-    let allowed: [(i64, &str); 6] = [
-        (0, "at"),
-        (5, "5"),
-        (15, "15"),
-        (30, "30"),
-        (60, "60"),
-        (1440, "1440"),
-    ];
-    let mut best = allowed[0];
-    let mut best_diff = i64::MAX;
-    for item in allowed {
-        let diff = (item.0 - minutes).abs();
-        if diff < best_diff {
-            best_diff = diff;
-            best = item;
-        }
-    }
-    best.1.to_string()
 }
 
 fn map_color(raw: Option<&str>) -> String {
@@ -259,6 +238,33 @@ fn map_color(raw: Option<&str>) -> String {
         DEFAULT_COLOR
     };
     valid_color(key)
+}
+
+/// 解析 EXDATE / RDATE 这类多值日期属性（可以有多行，也可以一行逗号分隔）。
+fn parse_multi_dates(event: &ICalEvent, key: &str) -> Vec<NaiveDate> {
+    let mut out: Vec<NaiveDate> = Vec::new();
+    let Some(props) = event.multi_properties().get(key) else {
+        return out;
+    };
+    for prop in props {
+        for token in prop.value().split(',') {
+            let t = token.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let mut single = Property::new(prop.key(), t);
+            for p in prop.params().values() {
+                single.add_parameter(p.key(), p.value());
+            }
+            if let Some((d, _)) = parse_dt_prop(&single) {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 fn parse_vevent(event: &ICalEvent, idx: usize) -> Option<Event> {
@@ -313,23 +319,31 @@ fn parse_vevent(event: &ICalEvent, idx: usize) -> Option<Event> {
         .map(parse_rrule)
         .unwrap_or_default();
 
-    let mut offsets: Vec<i64> = Vec::new();
+    let mut reminders: Vec<u32> = Vec::new();
     for child in event.components() {
         if child.component_kind() == "VALARM" {
             if let Some(trig) = child.property_value("TRIGGER") {
                 if let Some(mins) = parse_iso_duration_minutes(trig) {
                     if mins <= 0 {
-                        offsets.push(-mins);
+                        let off = (-mins).min(MAX_REMINDER_MINUTES as i64) as u32;
+                        reminders.push(off);
                     }
                 }
             }
         }
     }
-    let remind = offsets
+    reminders.sort_unstable();
+    reminders.dedup();
+    let remind = legacy_remind_from_offsets(&reminders);
+
+    let exdates: Vec<String> = parse_multi_dates(event, "EXDATE")
         .into_iter()
-        .max()
-        .map(map_remind_offset)
-        .unwrap_or_else(|| "none".into());
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect();
+    let rdates: Vec<String> = parse_multi_dates(event, "RDATE")
+        .into_iter()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect();
 
     Some(Event {
         id: format!("imp-{}-{}", Local::now().format("%Y%m%d-%H%M%S"), idx),
@@ -346,6 +360,10 @@ fn parse_vevent(event: &ICalEvent, idx: usize) -> Option<Event> {
         repeat_until: rrule.until,
         repeat_count: rrule.count,
         byday: rrule.byday,
+        category: String::new(),
+        reminders,
+        exdates,
+        rdates,
         reminded_keys: Vec::new(),
         created_at: String::new(),
         updated_at: String::new(),
@@ -400,8 +418,8 @@ fn event_to_ical(ev: &Event) -> Option<ICalEvent> {
         if ev.repeat_interval > 1 {
             parts.push(format!("INTERVAL={}", ev.repeat_interval));
         }
-        if ev.repeat == "weekly" && !ev.byday.is_empty() {
-            let days: Vec<String> = ev.byday.iter().map(|s| s.to_uppercase()).collect();
+        if !ev.byday.is_empty() {
+            let days: Vec<String> = ev.byday.iter().map(|s| s.trim().to_uppercase()).collect();
             parts.push(format!("BYDAY={}", days.join(",")));
         }
         if let Some(c) = ev.repeat_count {
@@ -414,8 +432,46 @@ fn event_to_ical(ev: &Event) -> Option<ICalEvent> {
         }
         e.add_property("RRULE", parts.join(";"));
     }
-    if let Some(off) = remind_offset_minutes(&ev.remind) {
-        let alarm = Alarm::display(&format!("{title} 提醒"), chrono::Duration::minutes(-off));
+    let date_values = |list: &[String], all_day: bool| -> Vec<String> {
+        let mut dates: Vec<NaiveDate> = list.iter().filter_map(|s| parse_date(s).ok()).collect();
+        dates.sort();
+        dates.dedup();
+        dates
+            .into_iter()
+            .map(|d| {
+                if all_day {
+                    d.format("%Y%m%d").to_string()
+                } else {
+                    local_datetime(d, effective_start_minutes(ev))
+                        .with_timezone(&Utc)
+                        .format("%Y%m%dT%H%M%SZ")
+                        .to_string()
+                }
+            })
+            .collect()
+    };
+    let ex_values = date_values(&ev.exdates, ev.all_day);
+    if !ex_values.is_empty() {
+        if ev.all_day {
+            let mut p = Property::new("EXDATE", ex_values.join(","));
+            p.add_parameter("VALUE", "DATE");
+            e.append_multi_property(p);
+        } else {
+            e.add_multi_property("EXDATE", &ex_values.join(","));
+        }
+    }
+    let rd_values = date_values(&ev.rdates, ev.all_day);
+    if !rd_values.is_empty() {
+        if ev.all_day {
+            let mut p = Property::new("RDATE", rd_values.join(","));
+            p.add_parameter("VALUE", "DATE");
+            e.append_multi_property(p);
+        } else {
+            e.add_multi_property("RDATE", &rd_values.join(","));
+        }
+    }
+    for off in event_reminder_offsets(ev) {
+        let alarm = Alarm::display(&format!("{title} 提醒"), chrono::Duration::minutes(-(off as i64)));
         e.append_component(alarm);
     }
     Some(e)
@@ -506,6 +562,10 @@ mod tests {
             repeat_until: Some("2027-03-31".into()),
             repeat_count: None,
             byday: vec!["TH".into()],
+            category: String::new(),
+            reminders: Vec::new(),
+            exdates: Vec::new(),
+            rdates: Vec::new(),
             reminded_keys: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -638,11 +698,89 @@ mod tests {
         let r2 = parse_rrule("FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=10");
         assert_eq!(r2.byday, vec!["MO", "WE", "FR"]);
         assert_eq!(r2.count, Some(10));
-        let r3 = parse_rrule("FREQ=MONTHLY;BYDAY=2MO");
+        let r3 = parse_rrule("FREQ=MONTHLY;BYDAY=2MO,-1FR");
         assert_eq!(r3.repeat, "monthly");
-        assert!(r3.byday.is_empty());
-        assert_eq!(map_remind_offset(0), "at");
-        assert_eq!(map_remind_offset(12), "15");
-        assert_eq!(map_remind_offset(5000), "1440");
+        assert_eq!(r3.byday, vec!["2MO", "-1FR"]);
+        let r4 = parse_rrule("FREQ=WEEKLY;BYDAY=2MO,WE");
+        assert_eq!(r4.byday, vec!["WE"]);
+        assert_eq!(legacy_remind_from_offsets(&[0]), "at");
+        assert_eq!(legacy_remind_from_offsets(&[12]), "15");
+        assert_eq!(legacy_remind_from_offsets(&[5000]), "1440");
+    }
+
+    #[test]
+    fn exdate_and_rdate_roundtrip() {
+        let mut ev = sample_event();
+        ev.repeat = "daily".into();
+        ev.repeat_interval = 1;
+        ev.repeat_until = Some("2027-01-05".into());
+        ev.byday.clear();
+        ev.exdates = vec!["2027-01-02".into()];
+        ev.rdates = vec!["2027-01-10".into()];
+        let ics = export_ics(&[ev.clone()]);
+        assert!(ics.contains("EXDATE:") && ics.contains("RDATE:"), "{ics}");
+        let (parsed, skipped) = parse_ics(&ics).unwrap();
+        assert_eq!(skipped, 0);
+        let p = &parsed[0];
+        assert_eq!(p.exdates, vec!["2027-01-02"]);
+        assert_eq!(p.rdates, vec!["2027-01-10"]);
+        let got: Vec<String> = crate::recurrence::expand_event_dates(
+            p,
+            parse_date("2027-01-01").unwrap(),
+            parse_date("2027-01-12").unwrap(),
+            50,
+        )
+        .into_iter()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect();
+        assert_eq!(got, vec!["2027-01-01", "2027-01-03", "2027-01-04", "2027-01-05", "2027-01-10"]);
+
+        // 全天事件的 EXDATE / RDATE 用 VALUE=DATE
+        let mut all_day = sample_event();
+        all_day.all_day = true;
+        all_day.start_time.clear();
+        all_day.end_time.clear();
+        all_day.repeat = "none".into();
+        all_day.repeat_until = None;
+        all_day.byday.clear();
+        all_day.exdates = vec!["2026-12-31".into()];
+        all_day.rdates = vec!["2027-01-02".into()];
+        let ics2 = export_ics(&[all_day]);
+        assert!(ics2.contains("EXDATE;VALUE=DATE:20261231"), "{ics2}");
+        assert!(ics2.contains("RDATE;VALUE=DATE:20270102"), "{ics2}");
+        let (parsed2, _) = parse_ics(&ics2).unwrap();
+        assert_eq!(parsed2[0].exdates, vec!["2026-12-31"]);
+        assert_eq!(parsed2[0].rdates, vec!["2027-01-02"]);
+    }
+
+    #[test]
+    fn import_exdate_rdate_ordinal_byday_and_multiple_alarms() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m@example.com\r\nDTSTART;VALUE=DATE:20260101\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU,-1FR;COUNT=6\r\nEXDATE;VALUE=DATE:20260113,20260210\r\nRDATE;VALUE=DATE:20260220\r\nSUMMARY:月会\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:提醒\r\nTRIGGER:-P1D\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:提醒\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (parsed, skipped) = parse_ics(ics).unwrap();
+        assert_eq!(skipped, 0);
+        let p = &parsed[0];
+        assert_eq!(p.repeat, "monthly");
+        assert_eq!(p.byday, vec!["2TU", "-1FR"]);
+        assert_eq!(p.exdates, vec!["2026-01-13", "2026-02-10"]);
+        assert_eq!(p.rdates, vec!["2026-02-20"]);
+        assert_eq!(p.reminders, vec![15, 1440]);
+        assert_eq!(p.remind, "1440");
+    }
+
+    #[test]
+    fn vtimezone_and_unknown_tzid_do_not_error() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Beijing\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0800\r\nTZOFFSETTO:+0800\r\nTZNAME:CST\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:vt@example.com\r\nDTSTART;TZID=Custom/Beijing:20260701T090000\r\nDTEND;TZID=Custom/Beijing:20260701T100000\r\nSUMMARY:自定义时区\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:vt2@example.com\r\nDTSTART;TZID=Asia/Shanghai:20260701T090000\r\nDTEND;TZID=Asia/Shanghai:20260701T100000\r\nSUMMARY:上海时区\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (parsed, skipped) = parse_ics(ics).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].title, "自定义时区");
+        // 未知 TZID 按本地时间（墙上时间）处理，不报错
+        assert_eq!(parsed[0].date, "2026-07-01");
+        assert_eq!(parsed[0].start_time, "09:00");
+        assert_eq!(parsed[1].title, "上海时区");
+        // 上海时间 09:00 等于 UTC 01:00
+        let d = parse_date(&parsed[1].date).unwrap();
+        let back = occurrence_start(&parsed[1], d).with_timezone(&Utc);
+        assert_eq!(back, Utc.with_ymd_and_hms(2026, 7, 1, 1, 0, 0).unwrap());
     }
 }
