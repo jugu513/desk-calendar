@@ -42,6 +42,9 @@ fn default_repeat() -> String {
 fn default_interval() -> u32 {
     1
 }
+fn default_ai_mode() -> String {
+    "standard".into()
+}
 
 /// 事件分类：名称 + 颜色（颜色用事件调色板的 key）
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -60,7 +63,7 @@ pub fn default_categories() -> Vec<Category> {
     ]
 }
 
-/// AI 设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiSettings {
     #[serde(default = "default_true")]
@@ -71,6 +74,9 @@ pub struct AiSettings {
     pub model: String,
     #[serde(default)]
     pub api_key: String,
+    /// fast / standard / precise
+    #[serde(default = "default_ai_mode")]
+    pub mode: String,
 }
 
 impl Default for AiSettings {
@@ -80,8 +86,25 @@ impl Default for AiSettings {
             base_url: String::new(),
             model: String::new(),
             api_key: String::new(),
+            mode: default_ai_mode(),
         }
     }
+}
+
+/// AI 智能增强生成的日程计划（DSL）与复核结果
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiPlan {
+    pub mode: String,
+    pub plan: String,
+    pub review: String,
+    pub authorized: bool,
+    pub rounds: u32,
+}
+
+/// AI 智能增强执行计划后的结果消息
+#[derive(Serialize, Clone, Debug)]
+pub struct AiApplyResult {
+    pub messages: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

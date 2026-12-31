@@ -36,6 +36,8 @@ const files = [
   "src/lunar.ts",
   "src/recurrence.ts",
   "src-tauri/src/lib.rs",
+  "src-tauri/src/ai.rs",
+  "src-tauri/src/dsl.rs",
   "src-tauri/src/store.rs",
   "src-tauri/src/recurrence.rs",
   "src-tauri/src/ics.rs",
@@ -123,6 +125,26 @@ check(/icalendar\s*=/.test(cargo), "Rust 使用 icalendar 解析 ICS");
 check(!/2026-02-17/.test(read("src/widget.ts") + read("src/manager.ts")), "前端不写死节假日日期");
 check(read("src-tauri/src/holidays.rs").includes("holidays.json") && read("src-tauri/src/holidays.rs").includes("fs::read"), "节假日从数据目录 holidays.json 读取");
 check(read("docs/FAQ.md").includes("holidays.json"), "FAQ 说明 holidays.json");
+
+// AI 智能增强：三档模式、DSL 计划与复核、内置星火配置
+const aiRs = read("src-tauri/src/ai.rs");
+const modelsRs = read("src-tauri/src/models.rs");
+const dslRs = read("src-tauri/src/dsl.rs");
+const settingsTs = read("src/settings.ts");
+const managerTs = read("src/manager.ts");
+check(aiRs.includes("BUILTIN_KEY_BYTES") && aiRs.includes("讯飞星火"), "AI 智能增强保留内置星火配置");
+check(aiRs.includes("valid_mode") && aiRs.includes("mode_label") && aiRs.includes("plan_with") && aiRs.includes("run_plan"), "AI 智能增强支持三档模式与复核");
+check(aiRs.includes("AI 智能增强未开启"), "AI 智能增强未开启提示");
+check(modelsRs.includes("default_ai_mode") && modelsRs.includes('"standard"'), "AI 设置默认标准模式");
+check(modelsRs.includes("AiPlan") && modelsRs.includes("AiApplyResult"), "AI 计划与执行结果类型");
+check(dslRs.includes("parse_plan") && dslRs.includes("apply_plan"), "日程 DSL 解析与执行");
+check(managerTs.includes("AI 智能增强") && managerTs.includes("ai-plan") && managerTs.includes("ai-confirm"), "管理窗口 AI 智能增强弹窗");
+check(settingsTs.includes("AI 智能增强") && settingsTs.includes("快速") && settingsTs.includes("标准") && settingsTs.includes("精准") && settingsTs.includes("precise"), "设置页 AI 智能增强三档模式");
+const allDocs = readme + readmeEn + read("docs/FAQ.md");
+check(allDocs.includes("AI 智能增强") && allDocs.includes("快速") && allDocs.includes("标准") && allDocs.includes("精准"), "文档说明 AI 智能增强三档模式");
+check(!/AI 新建|设置 → AI(?![ 智])/.test(allDocs), "文档统一使用 AI 智能增强");
+const uiSources = uiFiles.map((f) => read(`src/${f}`)).join("\n");
+check(!/AI 新建|设置 → AI(?![ 智])/.test(uiSources), "界面统一使用 AI 智能增强");
 
 if (failed) {
   console.error(`\n${failed} 项未通过`);

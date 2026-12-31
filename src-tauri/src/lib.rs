@@ -1,5 +1,6 @@
 mod ai;
 mod commands;
+mod dsl;
 mod holidays;
 mod ics;
 mod install;
@@ -118,6 +119,8 @@ pub fn run() {
             commands::quit_app,
             commands::uninstall_app,
             commands::parse_event_nl,
+            commands::ai_plan_calendar,
+            commands::ai_apply_calendar,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

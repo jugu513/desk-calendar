@@ -47,7 +47,7 @@ function defaultCategories(): T.Category[] {
 }
 
 function defaultAi(): T.AiSettings {
-  return { enabled: true, base_url: "", model: "", api_key: "" };
+  return { enabled: true, base_url: "", model: "", api_key: "", mode: "standard" };
 }
 
 function defaultSettings(): T.Settings {
@@ -313,6 +313,457 @@ function sortedEvents(events: T.EventItem[]): T.EventItem[] {
   return [...events].sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time) || a.title.localeCompare(b.title, "zh"));
 }
 
+function mockMode(m: unknown): "fast" | "standard" | "precise" {
+  const s = String(m ?? "").trim();
+  return s === "fast" || s === "precise" ? s : "standard";
+}
+
+function toMinutes(t: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((t || "").trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (h > 23 || mi > 59) return null;
+  return h * 60 + mi;
+}
+
+function fmtMinutes(n: number): string {
+  const v = ((n % 1440) + 1440) % 1440;
+  return `${pad2(Math.floor(v / 60))}:${pad2(v % 60)}`;
+}
+
+function dslQuote(s: string): string {
+  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
+}
+
+function buildMockPlan(instruction: string, s: MockState): string {
+  const text = instruction.trim();
+  const today = localDateStr(new Date());
+  let rest = text;
+  let action: "create" | "update" | "move" | "delete" = "create";
+  if (/取消|删除|删掉|去掉/.test(text)) action = "delete";
+  else if (/移到|挪到|推迟|延期|改到/.test(text)) action = "move";
+  else if (/修改|改一下|改名|改时间|调整|更新|改成|改/.test(text)) action = "update";
+
+  const dateOffsets: Record<string, number> = { 今天: 0, 明天: 1, 后天: 2, 大后天: 3 };
+  const dateTokens: string[] = [];
+  rest = rest.replace(/大后天|后天|明天|今天/g, (w) => {
+    dateTokens.push(addDaysStr(today, dateOffsets[w] ?? 0));
+    return " ";
+  });
+  const date = action === "move" && dateTokens.length ? dateTokens[dateTokens.length - 1] : dateTokens[0] || today;
+
+  // 提醒先解析，避免把「提前15分钟」当成事件时长
+  let remind = "none";
+  const remMatch = /提前\s*(\d+)\s*(分钟|小时|钟头|天)/.exec(rest);
+  if (remMatch) {
+    const n = Number(remMatch[1]);
+    const unit = remMatch[2];
+    remind = String(unit === "分钟" ? n : unit === "天" ? n * 1440 : n * 60);
+    rest = rest.replace(remMatch[0], " ");
+  } else if (/不提醒/.test(rest)) {
+    rest = rest.replace(/不提醒/g, " ");
+  }
+
+  const allDay = /全天|整天/.test(rest);
+  if (allDay) rest = rest.replace(/全天|整天/g, " ");
+
+  let durationMin = 60;
+  const durH = /(\d+(?:\.\d+)?|半)\s*(小时|钟头)/.exec(rest);
+  if (durH) {
+    const hours = durH[1] === "半" ? 0.5 : Number(durH[1]);
+    durationMin = Math.max(1, Math.round(hours * 60));
+    rest = rest.replace(durH[0], " ");
+  } else {
+    const durM = /(\d+)\s*分钟/.exec(rest);
+    if (durM) {
+      durationMin = Math.max(1, Number(durM[1]));
+      rest = rest.replace(durM[0], " ");
+    }
+  }
+
+  let startTime = "";
+  const tm = /(上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})\s*[点:：]\s*(半|\d{1,2})?/.exec(rest);
+  if (tm) {
+    let hour = Number(tm[2]);
+    const min = tm[3] === "半" ? 30 : tm[3] ? Number(tm[3]) : 0;
+    if (Number.isFinite(hour) && hour <= 23 && min <= 59) {
+      const period = tm[1] || "";
+      if ((period === "下午" || period === "傍晚" || period === "晚上" || period === "中午") && hour < 12) hour += 12;
+      startTime = `${pad2(hour)}:${pad2(min)}`;
+    }
+    rest = rest.replace(tm[0], " ");
+  }
+
+  let repeat = "none";
+  const repeatPairs: [RegExp, string][] = [
+    [/每天|每日/, "daily"],
+    [/每周|每星期/, "weekly"],
+    [/每月/, "monthly"],
+    [/每年/, "yearly"],
+  ];
+  for (const [re, val] of repeatPairs) {
+    if (re.test(rest)) {
+      repeat = val;
+      rest = rest.replace(re, " ");
+      break;
+    }
+  }
+
+  let category = "";
+  const catMatch = /(?:分类|类别)\s*[=:：]\s*"?([^"\s，,]+)"?/.exec(rest);
+  if (catMatch) {
+    category = catMatch[1];
+    rest = rest.replace(catMatch[0], " ");
+  } else {
+    const known = (s.settings.categories || []).find((c) => c.name && rest.includes(c.name));
+    if (known) category = known.name;
+  }
+
+  let title = rest
+    .replace(/[，,。；;、.!！?？]+/g, " ")
+    .replace(/帮我|请|一下|把|将|安排|新建|添加|创建|记一下|提醒我|我要把|我要|我有个|我有一个/g, " ")
+    .replace(/取消|删除|删掉|去掉|修改|改一下|改名|改时间|调整|更新|改成|改到|移到|挪到|推迟|延期|提醒|改/g, " ")
+    .replace(/\b(?:create|update|move|delete)\b/gi, " ")
+    .replace(/(?:的)?(?:日程|事件)$/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  title = title.replace(/^[的把到]+|[的把到]+$/g, "").trim();
+  if (!title) {
+    if (action === "create") title = "新日程";
+    else throw new Error("没识别出要操作的日程标题");
+  }
+
+  if (action === "delete") {
+    return `delete ${dslQuote(title)}${dateTokens.length ? ` date=${date}` : ""}`;
+  }
+  if (action === "move") {
+    const start = startTime || "09:00";
+    const end = fmtMinutes((toMinutes(start) ?? 540) + durationMin);
+    return `move ${dslQuote(title)} date=${date} start=${start} end=${end}`;
+  }
+  if (action === "update") {
+    const parts = [`update ${dslQuote(title)}`];
+    if (dateTokens.length) parts.push(`date=${date}`);
+    let changed = false;
+    if (startTime) {
+      parts.push(`start=${startTime}`);
+      parts.push(`end=${fmtMinutes((toMinutes(startTime) ?? 540) + durationMin)}`);
+      changed = true;
+    }
+    if (remind !== "none") {
+      parts.push(`remind=${remind}`);
+      changed = true;
+    }
+    if (repeat !== "none") {
+      parts.push(`repeat=${repeat}`);
+      changed = true;
+    }
+    if (category) {
+      parts.push(`category=${dslQuote(category)}`);
+      changed = true;
+    }
+    if (!changed) parts.push(`notes=${dslQuote(text)}`);
+    return parts.join(" ");
+  }
+  if (allDay) {
+    const parts = [`create ${dslQuote(title)} date=${date} all_day=true`, `remind=${remind}`, `repeat=${repeat}`];
+    if (category) parts.push(`category=${dslQuote(category)}`);
+    return parts.join(" ");
+  }
+  const start = startTime || "09:00";
+  const end = fmtMinutes((toMinutes(start) ?? 540) + durationMin);
+  const parts = [`create ${dslQuote(title)} date=${date} start=${start} end=${end}`, `remind=${remind}`, `repeat=${repeat}`];
+  if (category) parts.push(`category=${dslQuote(category)}`);
+  return parts.join(" ");
+}
+
+function readMockQuoted(line: string, start: number, lineNo: number): [string, number] {
+  let i = start + 1;
+  let out = "";
+  while (i < line.length) {
+    const c = line[i];
+    if (c === '"') return [out, i + 1];
+    if (c === "\\") {
+      i++;
+      if (i >= line.length) throw new Error(`第 ${lineNo} 行：引号没有闭合`);
+      const n = line[i];
+      if (n === '"') out += '"';
+      else if (n === "\\") out += "\\";
+      else if (n === "n") out += "\n";
+      else if (n === "t") out += "\t";
+      else out += "\\" + n;
+      i++;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  throw new Error(`第 ${lineNo} 行：引号没有闭合`);
+}
+
+type MockDslToken = { kind: "pos"; value: string } | { kind: "kw"; key: string; value: string };
+
+function tokenizeMockDsl(line: string, lineNo: number): MockDslToken[] {
+  const tokens: MockDslToken[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i >= line.length) break;
+    if (line[i] === '"') {
+      const [v, next] = readMockQuoted(line, i, lineNo);
+      i = next;
+      tokens.push({ kind: "pos", value: v });
+      continue;
+    }
+    let word = "";
+    let sawEq = false;
+    while (i < line.length && !/\s/.test(line[i])) {
+      if (line[i] === "=" && !sawEq) {
+        sawEq = true;
+        i++;
+        break;
+      }
+      word += line[i];
+      i++;
+    }
+    if (sawEq) {
+      if (!word) throw new Error(`第 ${lineNo} 行：参数名不能为空`);
+      if (i < line.length && line[i] === '"') {
+        const [v, next] = readMockQuoted(line, i, lineNo);
+        i = next;
+        tokens.push({ kind: "kw", key: word, value: v });
+      } else {
+        let v = "";
+        while (i < line.length && !/\s/.test(line[i])) {
+          v += line[i];
+          i++;
+        }
+        tokens.push({ kind: "kw", key: word, value: v });
+      }
+    } else if (word) {
+      tokens.push({ kind: "pos", value: word });
+    }
+  }
+  return tokens;
+}
+
+interface MockDslOp {
+  op: string;
+  pos: string[];
+  kv: Record<string, string>;
+  lineNo: number;
+}
+
+function parseMockPlan(plan: string): MockDslOp[] {
+  const ops: MockDslOp[] = [];
+  const lines = plan.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx].trim();
+    const lineNo = idx + 1;
+    if (!raw || raw.startsWith("#") || raw.startsWith("```")) continue;
+    const tokens = tokenizeMockDsl(raw, lineNo);
+    if (!tokens.length) continue;
+    const first = tokens.shift()!;
+    if (first.kind !== "pos") throw new Error(`第 ${lineNo} 行：缺少操作名`);
+    if (!["create", "update", "move", "delete"].includes(first.value)) {
+      throw new Error(`第 ${lineNo} 行：不认识的操作「${first.value}」`);
+    }
+    const pos: string[] = [];
+    const kv: Record<string, string> = {};
+    for (const t of tokens) {
+      if (t.kind === "pos") pos.push(t.value);
+      else {
+        if (Object.prototype.hasOwnProperty.call(kv, t.key)) throw new Error(`第 ${lineNo} 行：参数「${t.key}」重复`);
+        kv[t.key] = t.value;
+      }
+    }
+    ops.push({ op: first.value, pos, kv, lineNo });
+  }
+  if (!ops.length) throw new Error("计划里没有可执行的操作");
+  return ops;
+}
+
+function mockFindEvent(s: MockState, title: string, date?: string, id?: string): T.EventItem {
+  if (id) {
+    const ev = s.events.find((e) => e.id === id);
+    if (!ev) throw new Error(`找不到 id 为「${id}」的事件`);
+    return ev;
+  }
+  const matches = sortedEvents(s.events).filter((e) => e.title === title && (!date || e.date === date));
+  if (!matches.length) {
+    throw new Error(date ? `找不到标题为「${title}」（${date}）的事件` : `找不到标题为「${title}」的事件`);
+  }
+  return matches[0];
+}
+
+function mockTimeLabel(ev: T.EventItem): string {
+  if (ev.all_day) return "全天";
+  return ev.end_time ? `${ev.start_time}-${ev.end_time}` : ev.start_time;
+}
+
+function mockParseTimeArg(v: string, field: string, lineNo: number): string {
+  const t = normTime(v);
+  if (!t) throw new Error(`第 ${lineNo} 行：${field} 时间格式应为 HH:MM`);
+  return t;
+}
+
+function mockParseRemindArg(v: string, lineNo: number): number | null {
+  if (v === "none") return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 7 * 1440) {
+    throw new Error(`第 ${lineNo} 行：remind 应为分钟数（0 到 10080）或 none`);
+  }
+  return n;
+}
+
+function mockParseRepeatArg(v: string, lineNo: number): string {
+  if (!REPEATS.includes(v)) throw new Error(`第 ${lineNo} 行：repeat 只能是 none / daily / weekly / monthly / yearly`);
+  return v;
+}
+
+function applyMockPlan(s: MockState, plan: string): string[] {
+  const ops = parseMockPlan(plan);
+  const messages: string[] = [];
+  for (const op of ops) {
+    const kv = op.kv;
+    const now = nowIso();
+    if (op.op === "create") {
+      const title = String(op.pos[0] || "").trim();
+      if (!title) throw new Error(`第 ${op.lineNo} 行：create 需要一个标题`);
+      const date = String(kv.date || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：create 缺少 date 参数`);
+      let allDay = false;
+      if (kv.all_day !== undefined) {
+        if (kv.all_day === "true") allDay = true;
+        else if (kv.all_day === "false") allDay = false;
+        else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
+      }
+      let start = "";
+      let end = "";
+      if (!allDay) {
+        start = kv.start !== undefined ? mockParseTimeArg(kv.start, "start", op.lineNo) : "09:00";
+        if (kv.end !== undefined) end = mockParseTimeArg(kv.end, "end", op.lineNo);
+        else end = addHour(start);
+        if (end === start) end = addHour(start);
+      }
+      let reminders: number[] = [];
+      if (kv.remind !== undefined) {
+        const n = mockParseRemindArg(kv.remind, op.lineNo);
+        if (n != null) reminders = [n];
+      }
+      const repeat = kv.repeat !== undefined ? mockParseRepeatArg(kv.repeat, op.lineNo) : "none";
+      const ev: T.EventItem = {
+        id: `ev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        title,
+        date,
+        all_day: allDay,
+        start_time: start,
+        end_time: end,
+        notes: String(kv.notes || "").trimEnd(),
+        color: "orange",
+        remind: legacyRemindFromOffsets(reminders),
+        repeat,
+        repeat_interval: 1,
+        repeat_until: null,
+        repeat_count: null,
+        byday: [],
+        category: cleanCategory(kv.category || ""),
+        reminders,
+        exdates: [],
+        rdates: [],
+        reminded_keys: [],
+        created_at: now,
+        updated_at: now,
+      };
+      s.events.push(ev);
+      messages.push(`已新建日程：${ev.title} ${ev.date} ${mockTimeLabel(ev)}`);
+      continue;
+    }
+    if (op.op === "update") {
+      const matchTitle = String(op.pos[0] || "").trim();
+      const existing = mockFindEvent(s, matchTitle, kv.date, kv.id);
+      const next: T.EventItem = { ...existing };
+      if (kv.title !== undefined) {
+        const t = kv.title.trim();
+        if (!t) throw new Error(`第 ${op.lineNo} 行：标题不能为空`);
+        next.title = t;
+      }
+      if (kv.all_day !== undefined) {
+        if (kv.all_day === "true") next.all_day = true;
+        else if (kv.all_day === "false") {
+          next.all_day = false;
+          if (!next.start_time) {
+            next.start_time = "09:00";
+            next.end_time = "10:00";
+          }
+        } else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
+      }
+      if (kv.start !== undefined) next.start_time = mockParseTimeArg(kv.start, "start", op.lineNo);
+      if (kv.end !== undefined) next.end_time = mockParseTimeArg(kv.end, "end", op.lineNo);
+      if (kv.remind !== undefined) {
+        const n = mockParseRemindArg(kv.remind, op.lineNo);
+        next.reminders = n == null ? [] : [n];
+        next.remind = legacyRemindFromOffsets(next.reminders);
+      }
+      if (kv.repeat !== undefined) {
+        next.repeat = mockParseRepeatArg(kv.repeat, op.lineNo);
+        if (next.repeat === "none") {
+          next.repeat_interval = 1;
+          next.repeat_until = null;
+          next.repeat_count = null;
+          next.byday = [];
+          next.exdates = [];
+        }
+      }
+      if (kv.category !== undefined) next.category = cleanCategory(kv.category);
+      if (kv.notes !== undefined) next.notes = String(kv.notes).trimEnd();
+      if (next.all_day) {
+        next.start_time = "";
+        next.end_time = "";
+      } else {
+        if (!next.start_time) next.start_time = "09:00";
+        if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
+      }
+      next.updated_at = now;
+      if (scheduleChanged(existing, next)) next.reminded_keys = [];
+      s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
+      messages.push(`已更新日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
+      continue;
+    }
+    if (op.op === "move") {
+      const matchTitle = String(op.pos[0] || "").trim();
+      const date = String(kv.date || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：move 缺少 date 参数`);
+      const existing = mockFindEvent(s, matchTitle);
+      const next: T.EventItem = { ...existing, date };
+      if (kv.start !== undefined || kv.end !== undefined) {
+        if (next.all_day) {
+          next.all_day = false;
+          if (!next.start_time) next.start_time = "09:00";
+          if (!next.end_time) next.end_time = "10:00";
+        }
+        if (kv.start !== undefined) next.start_time = mockParseTimeArg(kv.start, "start", op.lineNo);
+        if (kv.end !== undefined) next.end_time = mockParseTimeArg(kv.end, "end", op.lineNo);
+      }
+      if (!next.all_day) {
+        if (!next.start_time) next.start_time = "09:00";
+        if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
+      }
+      next.updated_at = now;
+      if (scheduleChanged(existing, next)) next.reminded_keys = [];
+      s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
+      messages.push(`已移动日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
+      continue;
+    }
+    const matchTitle = String(op.pos[0] || "").trim();
+    const existing = mockFindEvent(s, matchTitle, kv.date);
+    s.events = s.events.filter((e) => e.id !== existing.id);
+    messages.push(`已删除日程：${existing.title} ${existing.date}`);
+  }
+  return messages;
+}
+
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
   const s = load();
   switch (cmd) {
@@ -488,12 +939,13 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const ai = { ...defaultAi(), ...(incoming.ai || {}) };
       ai.enabled = ai.enabled !== false;
       ai.base_url = String(ai.base_url || "").trim().replace(/\/+$/, "");
-      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 接口地址要以 http:// 或 https:// 开头");
-      if (ai.base_url.length > 300) throw new Error("AI 接口地址太长");
+      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+      if (ai.base_url.length > 300) throw new Error("AI 智能增强接口地址太长");
       ai.model = String(ai.model || "").trim();
-      if (ai.model.length > 60) throw new Error("AI 模型名太长，最多 60 个字符");
+      if (ai.model.length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
       ai.api_key = String(ai.api_key || "").trim();
-      if (ai.api_key.length > 200) throw new Error("AI 密钥太长");
+      if (ai.api_key.length > 200) throw new Error("AI 智能增强密钥太长");
+      ai.mode = mockMode(ai.mode);
       incoming.ai = ai;
       s.settings = incoming;
       save(s);
@@ -515,6 +967,36 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         recurrence: text.includes("每天") ? "daily" : "none",
       };
       return result;
+    }
+    case "ai_plan_calendar": {
+      const instruction = String(args.instruction || "").trim();
+      if (!instruction) throw new Error("先描述要安排的日程，例如：明天下午3点开会 1小时，提前15分钟提醒");
+      if (instruction.length > 500) throw new Error("这句话太长了，最多 500 字");
+      const ai = s.settings.ai || defaultAi();
+      if (ai.enabled === false) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      const mode = mockMode(ai.mode);
+      const plan = buildMockPlan(instruction, s);
+      const review =
+        mode === "fast"
+          ? "快速模式：直接生成，未做复核"
+          : mode === "precise"
+            ? "精准模式：多轮复核通过，计划满足需求，操作与参数完整"
+            : "标准模式：复核通过，计划满足需求，操作与参数完整";
+      return {
+        mode,
+        plan,
+        review,
+        authorized: true,
+        rounds: mode === "fast" ? 1 : mode === "precise" ? 3 : 2,
+      } satisfies T.AiPlan;
+    }
+    case "ai_apply_calendar": {
+      const plan = String(args.plan || "").trim();
+      if (!plan) throw new Error("没有可执行的计划");
+      const messages = applyMockPlan(s, plan);
+      save(s);
+      emit("events-changed");
+      return { messages } satisfies T.AiApplyResult;
     }
     case "get_hotkey_errors":
       return [];

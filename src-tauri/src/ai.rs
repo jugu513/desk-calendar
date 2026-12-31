@@ -1,4 +1,4 @@
-use crate::models::{valid_repeat, AiSettings, ParsedEvent, MAX_REMINDER_MINUTES};
+use crate::models::{valid_repeat, AiPlan, AiSettings, ParsedEvent, MAX_REMINDER_MINUTES};
 use crate::recurrence::{format_minutes, normalize_time, parse_date, parse_time};
 use chrono::{DateTime, Datelike, Local};
 use serde_json::json;
@@ -52,10 +52,29 @@ pub fn is_builtin(ai: &AiSettings) -> bool {
     ai.base_url.trim().is_empty() && ai.api_key.trim().is_empty()
 }
 
+/// 规范化 AI 智能增强模式：fast / standard / precise，其余回退 standard。
+pub fn valid_mode(m: &str) -> String {
+    match m.trim() {
+        "fast" => "fast".into(),
+        "standard" => "standard".into(),
+        "precise" => "precise".into(),
+        _ => "standard".into(),
+    }
+}
+
+/// 模式的中文名：快速 / 标准 / 精准
+pub fn mode_label(m: &str) -> &'static str {
+    match valid_mode(m).as_str() {
+        "fast" => "快速",
+        "precise" => "精准",
+        _ => "标准",
+    }
+}
+
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 功能未开启，请到 设置 → AI 打开".into());
+        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
@@ -84,22 +103,22 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
             return Err(match code {
-                401 | 403 => "AI 密钥无效或没有权限，请到 设置 → AI 检查".into(),
-                404 => "AI 接口地址不对，找不到 chat/completions".into(),
-                429 => "AI 请求太频繁，稍后再试".into(),
-                500..=599 => "AI 服务暂时不可用，稍后再试".into(),
-                _ => format!("AI 请求失败（HTTP {code}）"),
+                401 | 403 => "AI 智能增强密钥无效或没有权限，请到 设置 → AI 智能增强 检查".into(),
+                404 => "AI 智能增强接口地址不对，找不到 chat/completions".into(),
+                429 => "AI 智能增强请求太频繁，稍后再试".into(),
+                500..=599 => "AI 智能增强服务暂时不可用，稍后再试".into(),
+                _ => format!("AI 智能增强请求失败（HTTP {code}）"),
             })
         }
-        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 服务：{t}")),
+        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 智能增强服务：{t}")),
     };
-    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 返回格式不对: {e}"))?;
+    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 智能增强返回格式不对: {e}"))?;
     if let Some(err) = value.get("error") {
         let msg = err
             .get("message")
             .and_then(|v| v.as_str())
-            .unwrap_or("AI 返回错误");
-        return Err(format!("AI 返回错误：{msg}"));
+            .unwrap_or("AI 智能增强返回错误");
+        return Err(format!("AI 智能增强返回错误：{msg}"));
     }
     let text = value
         .get("choices")
@@ -110,7 +129,7 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     if text.is_empty() {
-        return Err("AI 没有返回内容，请换个说法再试".into());
+        return Err("AI 智能增强没有返回内容，请换个说法再试".into());
     }
     Ok(text)
 }
@@ -147,12 +166,12 @@ fn strip_code_fence(raw: &str) -> String {
 fn normalize_parsed(mut p: ParsedEvent) -> Result<ParsedEvent, String> {
     p.title = p.title.trim().to_string();
     if p.title.is_empty() {
-        return Err("AI 没识别出事件标题，请换个说法再试".into());
+        return Err("AI 智能增强没识别出事件标题，请换个说法再试".into());
     }
     if p.title.chars().count() > 200 {
         p.title = p.title.chars().take(200).collect();
     }
-    let d = parse_date(&p.date).map_err(|_| "AI 没识别出日期，请换个说法再试".to_string())?;
+    let d = parse_date(&p.date).map_err(|_| "AI 智能增强没识别出日期，请换个说法再试".to_string())?;
     p.date = d.format("%Y-%m-%d").to_string();
     if p.all_day {
         p.start_time.clear();
@@ -182,16 +201,161 @@ pub fn parse_event_json(raw: &str) -> Result<ParsedEvent, String> {
     let cleaned = strip_code_fence(raw);
     let start = cleaned
         .find('{')
-        .ok_or_else(|| "AI 返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .ok_or_else(|| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
     let end = cleaned
         .rfind('}')
-        .ok_or_else(|| "AI 返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .ok_or_else(|| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
     if end < start {
-        return Err("AI 返回的内容不是预期的格式，请换个说法再试".into());
+        return Err("AI 智能增强返回的内容不是预期的格式，请换个说法再试".into());
     }
     let parsed: ParsedEvent = serde_json::from_str(&cleaned[start..=end])
-        .map_err(|_| "AI 返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .map_err(|_| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
     normalize_parsed(parsed)
+}
+
+const REVIEW_SUFFIX: &str = "你现在只做审核，不要执行。检查计划是否满足用户需求、操作名与参数是否合法完整。没问题时第一行只输出：授权。第二行起用一句话说明。有问题时不要输出授权，直接输出修正后的完整 DSL（只含操作，不要解释）。";
+
+/// 去掉 Markdown 围栏，只保留以 ASCII 小写操作名开头或 # 注释的行。
+fn clean_plan(raw: &str) -> String {
+    let stripped = strip_code_fence(raw);
+    let mut lines: Vec<String> = Vec::new();
+    for line in stripped.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('#') {
+            lines.push(t.to_string());
+            continue;
+        }
+        if t.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+            lines.push(t.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn has_dsl_op(text: &str) -> bool {
+    text.lines().any(|line| {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            return false;
+        }
+        t.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false)
+    })
+}
+
+fn strip_md_prefix(line: &str) -> String {
+    line.trim()
+        .trim_start_matches(|c: char| matches!(c, '#' | '*' | '>' | '-' | '+' | '`' | '~' | ' ' | '\t'))
+        .trim()
+        .to_string()
+}
+
+fn review_approved(first_line: &str) -> bool {
+    let s = strip_md_prefix(first_line);
+    if s.starts_with("授权") || s.starts_with("通过") {
+        return true;
+    }
+    let up = s.to_uppercase();
+    up.starts_with("APPROVED") || up.starts_with("OK")
+}
+
+enum ReviewOutcome {
+    Approved(String),
+    Revised(String),
+    Comment(String),
+}
+
+fn parse_review(raw: &str) -> ReviewOutcome {
+    let cleaned = strip_code_fence(raw);
+    let lines: Vec<&str> = cleaned.lines().collect();
+    let first = lines.first().map(|s| s.trim()).unwrap_or("");
+    if review_approved(first) {
+        let rest: Vec<&str> = lines.iter().skip(1).map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let note = if rest.is_empty() {
+            strip_md_prefix(first)
+        } else {
+            rest.join(" ")
+        };
+        return ReviewOutcome::Approved(note);
+    }
+    let dsl = clean_plan(&cleaned);
+    if has_dsl_op(&dsl) {
+        return ReviewOutcome::Revised(dsl);
+    }
+    let note = if cleaned.trim().is_empty() {
+        "复核未给出说明".to_string()
+    } else {
+        cleaned.trim().to_string()
+    };
+    ReviewOutcome::Comment(note)
+}
+
+/// 按当前模式生成日程计划并复核：
+/// fast 只生成一轮；standard 生成后复核 1 轮；precise 生成后最多复核 3 轮，直到通过。
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    if !ai.enabled {
+        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+    }
+    let mode = valid_mode(&ai.mode);
+    let mut rounds: u32 = 1;
+    let raw = call(system, user)?;
+    let mut plan = clean_plan(&raw);
+    if !has_dsl_op(&plan) {
+        return Err("AI 智能增强没有返回可执行的计划，请换个说法再试".into());
+    }
+    if mode == "fast" {
+        return Ok(AiPlan {
+            mode,
+            plan,
+            review: "快速模式：直接生成，未做复核".into(),
+            authorized: true,
+            rounds,
+        });
+    }
+    let max_reviews: u32 = if mode == "precise" { 3 } else { 1 };
+    let review_system = format!("{system}\n{REVIEW_SUFFIX}");
+    let mut review = String::new();
+    let mut authorized = false;
+    for _ in 0..max_reviews {
+        rounds += 1;
+        let review_user = format!("用户需求：{user}\n待检查计划：\n{plan}");
+        let raw_review = call(&review_system, &review_user)?;
+        match parse_review(&raw_review) {
+            ReviewOutcome::Approved(note) => {
+                authorized = true;
+                review = note;
+                break;
+            }
+            ReviewOutcome::Revised(new_plan) => {
+                plan = new_plan;
+                review = "复核提出修改，已更新计划".into();
+            }
+            ReviewOutcome::Comment(note) => {
+                review = note;
+                break;
+            }
+        }
+    }
+    if review.is_empty() {
+        review = "复核未给出说明".into();
+    }
+    Ok(AiPlan {
+        mode,
+        plan,
+        review,
+        authorized,
+        rounds,
+    })
+}
+
+/// 用 chat 调 plan_with，真正请求 AI 智能增强。
+pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
+    plan_with(ai, system, user, |s, u| chat(ai, s, u))
 }
 
 #[cfg(test)]
@@ -270,5 +434,198 @@ mod tests {
         assert!(prompt.contains("2027-01-01"));
         assert!(prompt.contains("周五"));
         assert!(prompt.contains("09:30"));
+    }
+
+    #[test]
+    fn mode_validation_and_labels() {
+        assert_eq!(valid_mode("fast"), "fast");
+        assert_eq!(valid_mode(" standard "), "standard");
+        assert_eq!(valid_mode("precise"), "precise");
+        assert_eq!(valid_mode("turbo"), "standard");
+        assert_eq!(valid_mode(""), "standard");
+        assert_eq!(mode_label("fast"), "快速");
+        assert_eq!(mode_label("standard"), "标准");
+        assert_eq!(mode_label("precise"), "精准");
+        assert_eq!(mode_label("unknown"), "标准");
+    }
+
+    #[test]
+    fn fast_mode_one_round_and_authorized() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "明天开会", |_s, _u| {
+            calls.set(calls.get() + 1);
+            Ok("```dsl\ncreate \"开会\" date=2027-01-02 start=15:00 end=16:00\n```".into())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(plan.rounds, 1);
+        assert_eq!(plan.mode, "fast");
+        assert!(plan.authorized);
+        assert_eq!(plan.review, "快速模式：直接生成，未做复核");
+        assert!(plan.plan.contains("create \"开会\""));
+        assert!(!plan.plan.contains("```"));
+    }
+
+    #[test]
+    fn standard_mode_generates_and_reviews_once() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "明天下午3点开会", |_s, u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 1 {
+                Ok("create \"开会\" date=2027-01-02 start=15:00 end=16:00".into())
+            } else {
+                assert!(u.contains("用户需求：明天下午3点开会"));
+                assert!(u.contains("待检查计划"));
+                Ok("授权\n计划满足需求，参数完整。".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(plan.rounds, 2);
+        assert_eq!(plan.mode, "standard");
+        assert!(plan.authorized);
+        assert!(plan.review.contains("参数完整"));
+    }
+
+    #[test]
+    fn review_revision_replaces_plan_and_precise_loops_until_approved() {
+        let mut ai = AiSettings::default();
+        ai.mode = "precise".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "明天下午3点开会", |_s, _u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            match n {
+                1 => Ok("create \"开会\" date=2027-01-02 start=15:00".into()),
+                2 => Ok("create \"开会\" date=2027-01-02 start=15:00 end=16:00 remind=15".into()),
+                3 => Ok("**授权**\n已补全结束时间和提醒。".into()),
+                _ => panic!("不应再调用"),
+            }
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(plan.rounds, 3);
+        assert!(plan.authorized);
+        assert!(plan.plan.contains("remind=15"));
+        assert!(plan.review.contains("已补全"));
+    }
+
+    #[test]
+    fn precise_stops_after_three_reviews_when_not_approved() {
+        let mut ai = AiSettings::default();
+        ai.mode = "precise".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "开会", |_s, _u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 1 {
+                Ok("create \"开会\" date=2027-01-02".into())
+            } else {
+                Ok("create \"开会\" date=2027-01-02 notes=\"第几轮\"".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 4);
+        assert_eq!(plan.rounds, 4);
+        assert!(!plan.authorized);
+        assert!(plan.plan.contains("notes="));
+    }
+
+    #[test]
+    fn standard_review_revision_keeps_plan_but_not_authorized() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "明天开会", |_s, _u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 1 {
+                Ok("create \"开会\" date=2027-01-02".into())
+            } else {
+                Ok("create \"开会\" date=2027-01-02 start=10:00".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(plan.rounds, 2);
+        assert!(!plan.authorized);
+        assert!(plan.plan.contains("start=10:00"));
+    }
+
+    #[test]
+    fn review_comment_keeps_original_plan() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = std::cell::Cell::new(0u32);
+        let plan = plan_with(&ai, "sys", "开会", |_s, _u| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n == 1 {
+                Ok("create \"开会\" date=2027-01-02".into())
+            } else {
+                Ok("计划不太完整，请补充结束时间。".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(plan.rounds, 2);
+        assert!(!plan.authorized);
+        assert_eq!(plan.plan, "create \"开会\" date=2027-01-02");
+        assert!(plan.review.contains("不太完整"));
+    }
+
+    #[test]
+    fn disabled_plan_returns_enhancement_error() {
+        let mut ai = AiSettings::default();
+        ai.enabled = false;
+        let err = plan_with(&ai, "sys", "开会", |_s, _u| panic!("未开启不应调用")).unwrap_err();
+        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert!(err.contains("未开启"));
+    }
+
+    #[test]
+    fn plan_cleaning_and_review_boundaries() {
+        let raw = "好的，计划如下：\n```\n# 注释\ncreate \"开会\" date=2027-01-02\n说明文字\nDELETE \"x\"\n```";
+        assert_eq!(clean_plan(raw), "# 注释\ncreate \"开会\" date=2027-01-02");
+
+        let cases = [
+            ("授权", true),
+            ("**授权**\n说明", true),
+            ("- 通过：没问题", true),
+            ("APPROVED\nok", true),
+            ("OK，可以", true),
+            ("  授权\n", true),
+            ("不授权\n需要修改", false),
+            ("create \"开会\" date=2027-01-02", false),
+            ("", false),
+        ];
+        for (line, expect) in cases {
+            assert_eq!(review_approved(line.lines().next().unwrap_or("")), expect, "line={line}");
+        }
+
+        match parse_review("**授权**\n第一行说明\n第二行说明") {
+            ReviewOutcome::Approved(note) => assert!(note.contains("第一行说明")),
+            _ => panic!("应视为授权"),
+        }
+        match parse_review("create \"开会\" date=2027-01-02\ncreate \"评审\" date=2027-01-03") {
+            ReviewOutcome::Revised(p) => assert!(p.contains("评审")),
+            _ => panic!("应视为修正计划"),
+        }
+        match parse_review("这段计划有问题") {
+            ReviewOutcome::Comment(note) => assert!(note.contains("有问题")),
+            _ => panic!("应视为复核说明"),
+        }
+    }
+
+    #[test]
+    fn run_plan_disabled_uses_chat_error() {
+        let mut ai = AiSettings::default();
+        ai.enabled = false;
+        let err = run_plan(&ai, "sys", "user").unwrap_err();
+        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
     }
 }

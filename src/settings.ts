@@ -47,6 +47,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   let usage: DataUsage | null = null;
   let hotkeyErrors: string[] = [];
   let catDraft: Category[] = [];
+  let aiModeDraft: "fast" | "standard" | "precise" = "standard";
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -56,7 +57,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <button class="tab" data-tab="general">通用</button>
           <button class="tab" data-tab="appearance">外观</button>
           <button class="tab" data-tab="categories">分类</button>
-          <button class="tab" data-tab="ai">AI</button>
+          <button class="tab" data-tab="ai">AI 智能增强</button>
           <button class="tab" data-tab="data">数据</button>
           <button class="tab" data-tab="about">关于</button>
         </nav>
@@ -109,22 +110,42 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   }
 
   function renderAi(): void {
-    const ai = settings!.ai || { enabled: true, base_url: "", model: "", api_key: "" };
+    const ai = settings!.ai || { enabled: true, base_url: "", model: "", api_key: "", mode: "standard" };
+    const mode = ai.mode === "fast" || ai.mode === "precise" ? ai.mode : "standard";
+    aiModeDraft = mode;
+    const modes: [string, string, string][] = [
+      ["fast", "快速", "一轮完成"],
+      ["standard", "标准", "生成后复核一轮（默认）"],
+      ["precise", "精准", "多轮复核直到通过"],
+    ];
     body.innerHTML = `
       <section class="card">
-        <h2>AI</h2>
-        <p class="card-text">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <h2>AI 智能增强</h2>
+        <p class="card-text">AI 智能增强默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
         <div class="row">
-          <div class="row-main"><div class="row-title">启用 AI</div><div class="row-desc">关闭后管理窗口的「AI 新建」会提示先到设置里打开。</div></div>
+          <div class="row-main"><div class="row-title">启用 AI 智能增强</div><div class="row-desc">关闭后管理窗口的「AI 智能增强」会提示先到设置里打开。</div></div>
           <label class="switch"><input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /><span></span></label>
+        </div>
+        <div class="ai-mode-block">
+          <div class="row-title">模式</div>
+          <div class="mode-grid" id="ai-modes">
+            ${modes
+              .map(
+                ([key, name, desc]) => `<button type="button" class="mode-opt ${mode === key ? "on" : ""}" data-mode="${key}">
+                  <strong>${name}</strong><span>${desc}</span>
+                </button>`,
+              )
+              .join("")}
+          </div>
+          <div class="row-desc">快速 = 一轮完成；标准 = 生成后复核一轮（默认）；精准 = 多轮复核直到通过。</div>
         </div>
         <div class="ai-form">
           <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
           <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="card-text">AI 只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会自动去掉。</p>
-        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存 AI 设置</button></div>
+        <p class="card-text">AI 智能增强只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会自动去掉。</p>
+        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存 AI 智能增强设置</button></div>
       </section>`;
   }
 
@@ -338,6 +359,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         .catch((err) => toast(String(err)));
       return;
     }
+    const modeBtn = t.closest(".mode-opt[data-mode]") as HTMLElement | null;
+    if (modeBtn) {
+      const m = modeBtn.dataset.mode;
+      aiModeDraft = m === "fast" || m === "precise" ? m : "standard";
+      body.querySelectorAll(".mode-opt").forEach((el) => el.classList.toggle("on", el === modeBtn));
+      return;
+    }
     const actEl = t.closest("[data-act]") as HTMLElement | null;
     const act = actEl?.dataset.act;
     if (!act || !settings) {
@@ -418,15 +446,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         const model = (body.querySelector("#ai-model") as HTMLInputElement)?.value.trim() || "";
         const api_key = (body.querySelector("#ai-key") as HTMLInputElement)?.value.trim() || "";
         if (base_url && !/^https?:\/\//.test(base_url)) {
-          toast("AI 接口地址要以 http:// 或 https:// 开头");
+          toast("AI 智能增强接口地址要以 http:// 或 https:// 开头");
           return;
         }
         void api
-          .saveSettings({ ...s, ai: { enabled, base_url, model, api_key } })
+          .saveSettings({ ...s, ai: { enabled, base_url, model, api_key, mode: aiModeDraft } })
           .then((saved) => {
             settings = saved;
             render();
-            toast("AI 设置已保存");
+            toast("AI 智能增强设置已保存");
           })
           .catch((err) => toast(String(err)));
         break;

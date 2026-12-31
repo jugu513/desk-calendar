@@ -172,18 +172,27 @@ try {
   await page.waitForTimeout(200);
   check((await page.locator(".ev-item").count()) === allCount, "切回「全部」分类");
 
-  // AI 新建：mock 返回固定结果并填入表单
+  // AI 智能增强：生成计划 → 复核授权 → 确认执行
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
+  check((await page.locator(".ai-modal h3").textContent()).includes("AI 智能增强"), "AI 智能增强弹窗标题");
+  check((await page.locator(".ai-modal").textContent()).includes("标准"), "AI 智能增强弹窗显示当前模式");
   await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
   await page.click('.ai-modal [data-v="go"]');
-  await page.waitForSelector(".ev-modal");
-  check((await page.locator(".ev-modal .in-title").inputValue()) === "开会", "AI 新建预填标题");
-  check((await page.locator(".ev-modal .in-date").inputValue()) === localDate(1), "AI 新建预填明天日期");
-  check((await page.locator(".ev-modal .in-start").inputValue()) === "15:00", "AI 新建预填开始时间");
-  check(await page.locator('.ev-modal .in-remind[value="15"]').isChecked(), "AI 新建预填提醒");
-  await page.click('.ev-modal [data-v="cancel"]');
-  await page.waitForSelector(".ev-modal", { state: "detached" });
+  await page.waitForSelector(".ai-plan:not(.hidden)");
+  const planText = await page.locator(".ai-plan").textContent();
+  check(planText.includes("create"), "AI 智能增强生成 DSL 计划");
+  check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "AI 智能增强计划包含标题 / 日期 / 时间");
+  check(planText.includes("remind=15"), "AI 智能增强计划包含提醒");
+  const reviewText = await page.locator(".ai-review").textContent();
+  check(reviewText.includes("已授权") || reviewText.includes("待确认"), "AI 智能增强显示复核结果");
+  await page.click(".ai-confirm");
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+  await page.waitForTimeout(400);
+  const aiEvent = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "开会"));
+  check(!!aiEvent && aiEvent.date === localDate(1) && aiEvent.start_time === "15:00" && aiEvent.end_time === "16:00", "AI 智能增强确认执行写入事件");
+  check(!!aiEvent && Array.isArray(aiEvent.reminders) && aiEvent.reminders.includes(15), "AI 智能增强确认执行保存提醒");
+  check((await page.locator(".ev-item").allTextContents()).some((t) => t.includes("开会")), "AI 智能增强执行后事件列表出现新事件");
 
   // 5. 挂件窗口
   const wctx = await browser.newContext({ viewport: { width: 340, height: 440 } });
@@ -281,6 +290,20 @@ try {
   await settings.click('[data-theme="light"]');
   await settings.waitForTimeout(250);
   check((await settings.evaluate(() => document.documentElement.dataset.theme)) === "light", "切换浅色主题");
+
+  await settings.click('.tab[data-tab="ai"]');
+  await settings.waitForSelector(".mode-grid");
+  check((await settings.locator('.tab[data-tab="ai"]').textContent()).includes("AI 智能增强"), "设置页签为 AI 智能增强");
+  check((await settings.locator(".card h2").first().textContent()).includes("AI 智能增强"), "设置页标题为 AI 智能增强");
+  check((await settings.locator(".mode-opt").count()) === 3, "AI 智能增强提供三档模式");
+  await settings.click('.mode-opt[data-mode="precise"]');
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(300);
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "precise", "AI 智能增强切换到精准模式并保存");
+  await settings.click('.mode-opt[data-mode="standard"]');
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(300);
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "standard", "AI 智能增强切回标准模式");
 
   await settings.click('.tab[data-tab="data"]');
   await settings.waitForSelector(".stat-grid");

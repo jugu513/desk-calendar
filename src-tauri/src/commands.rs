@@ -373,6 +373,103 @@ pub async fn parse_event_nl(state: State<'_, AppState>, text: String) -> Result<
     crate::ai::parse_event_json(&raw)
 }
 
+const PLAN_WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+fn build_plan_system_prompt(
+    now: chrono::DateTime<chrono::Local>,
+    categories: &[String],
+    events_summary: &str,
+) -> String {
+    use chrono::Datelike;
+    let weekday = PLAN_WEEKDAYS[now.weekday().num_days_from_monday() as usize];
+    let cats = if categories.is_empty() {
+        "（暂无分类）".to_string()
+    } else {
+        categories.join("、")
+    };
+    let events = if events_summary.trim().is_empty() {
+        "（暂无事件）".to_string()
+    } else {
+        events_summary.to_string()
+    };
+    format!(
+        "你是桌面日程的 AI 智能增强日程规划助手。当前本地时间：{} {} {}。\n\
+请把用户需求转成日程操作计划，只输出 DSL 操作，每行一个操作，不要解释，不要 Markdown 代码块。\n\
+DSL 语法：每行 `op 位置参数 \"带空格\" key=value key=\"值\"`，字符串用双引号，支持 \\\" \\\\ \\n \\t 转义，# 开头为注释。\n\
+日程 DSL 规格：\n\
+1. create \"标题\" date=YYYY-MM-DD start=HH:MM end=HH:MM all_day=true|false remind=分钟数|none repeat=none|daily|weekly|monthly|yearly category=\"分类\" notes=\"备注\"\n\
+   除标题和 date 外都可省略；省略时 all_day=false、start=09:00、end=start+60 分钟、remind=none、repeat=none；all_day=true 时清空时间；remind=0 表示事件开始时提醒。\n\
+2. update \"标题\" [date=YYYY-MM-DD] [title=\"新标题\"] [start=HH:MM] [end=HH:MM] [all_day=true|false] [remind=分钟数|none] [repeat=...] [category=\"分类\"] [notes=\"备注\"]\n\
+   按标题匹配现有事件，date= 用于限定日期，id= 可直接指定事件；只改给出的字段。\n\
+3. move \"标题\" date=YYYY-MM-DD [start=HH:MM] [end=HH:MM]\n\
+   按标题匹配后改日期 / 时间。\n\
+4. delete \"标题\" [date=YYYY-MM-DD]\n\
+   按标题匹配后删除整条事件。\n\
+已有分类：{cats}\n\
+现有事件（最多 80 条，id / 标题 / 日期 / 时间 / 分类 / 重复）：\n{events}\n\
+要求：只输出 DSL 操作，每行一个操作，不要输出解释、编号或 Markdown 代码块；日期用 YYYY-MM-DD，时间用 24 小时制 HH:MM。",
+        now.format("%Y-%m-%d"),
+        weekday,
+        now.format("%H:%M"),
+    )
+}
+
+#[tauri::command]
+pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -> Result<AiPlan, String> {
+    let instruction = instruction.trim().to_string();
+    if instruction.is_empty() {
+        return Err("先描述要安排的日程，例如：明天下午3点开会 1小时，提前15分钟提醒".into());
+    }
+    if instruction.chars().count() > 500 {
+        return Err("这句话太长了，最多 500 字".into());
+    }
+    let (ai, system) = {
+        let store = lock_store(&state)?;
+        let ai = store.settings.ai.clone();
+        let categories: Vec<String> = store.settings.categories.iter().map(|c| c.name.clone()).collect();
+        let events: Vec<String> = store
+            .list_events()
+            .into_iter()
+            .take(80)
+            .map(|ev| {
+                let time = if ev.all_day {
+                    "全天".to_string()
+                } else {
+                    format!("{}-{}", ev.start_time, ev.end_time)
+                };
+                let category = if ev.category.trim().is_empty() {
+                    "未分类"
+                } else {
+                    ev.category.trim()
+                };
+                format!(
+                    "- id={} | {} | {} {} | 分类={} | 重复={}",
+                    ev.id, ev.title, ev.date, time, category, ev.repeat
+                )
+            })
+            .collect();
+        let system = build_plan_system_prompt(chrono::Local::now(), &categories, &events.join("\n"));
+        (ai, system)
+    };
+    let plan = tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
+        .await
+        .map_err(|e| format!("AI 智能增强调用失败: {e}"))??;
+    Ok(plan)
+}
+
+#[tauri::command]
+pub fn ai_apply_calendar(app: AppHandle, state: State<'_, AppState>, plan: String) -> Result<AiApplyResult, String> {
+    if plan.trim().is_empty() {
+        return Err("没有可执行的计划".into());
+    }
+    let messages = {
+        let mut store = lock_store(&state)?;
+        crate::dsl::apply_plan(&mut store, &plan)?
+    };
+    refresh_events(&app);
+    Ok(AiApplyResult { messages })
+}
+
 #[tauri::command]
 pub fn uninstall_app(app: AppHandle, state: State<'_, AppState>, delete_data: bool) -> Result<(), String> {
     let data_dir = {

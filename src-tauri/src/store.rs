@@ -639,19 +639,20 @@ impl Store {
         if !s.ai.base_url.is_empty()
             && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
         {
-            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
         }
         if s.ai.base_url.chars().count() > 300 {
-            return Err("AI 接口地址太长".into());
+            return Err("AI 智能增强接口地址太长".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
-            return Err("AI 模型名太长，最多 60 个字符".into());
+            return Err("AI 智能增强模型名太长，最多 60 个字符".into());
         }
         s.ai.api_key = s.ai.api_key.trim().to_string();
         if s.ai.api_key.chars().count() > 200 {
-            return Err("AI 密钥太长".into());
+            return Err("AI 智能增强密钥太长".into());
         }
+        s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         self.settings = s;
         self.save_settings_file()?;
         Ok(self.settings.clone())
@@ -1281,6 +1282,7 @@ mod tests {
         s.ai.base_url = " https://example.com/v1/ ".into();
         s.ai.model = " custom ".into();
         s.ai.api_key = "sk-secret-key".into();
+        s.ai.mode = "precise".into();
         let saved = store.update_settings(s).unwrap();
         assert_eq!(saved.categories.len(), 2);
         assert_eq!(saved.categories[0].name, "工作");
@@ -1288,6 +1290,13 @@ mod tests {
         assert_eq!(saved.categories[1].color, "orange");
         assert_eq!(saved.ai.base_url, "https://example.com/v1");
         assert_eq!(saved.ai.model, "custom");
+        assert_eq!(saved.ai.mode, "precise");
+        // 非法模式回退标准
+        let mut bad_mode = Settings::default();
+        bad_mode.ai.mode = "turbo".into();
+        assert_eq!(store.update_settings(bad_mode).unwrap().ai.mode, "standard");
+        // 恢复导出用的设置
+        store.update_settings(Settings { ai: saved.ai.clone(), ..Default::default() }).unwrap();
 
         // 校验
         let mut bad = Settings { ai: AiSettings { base_url: "ftp://x".into(), ..Default::default() }, ..Default::default() };
@@ -1316,6 +1325,7 @@ mod tests {
             assert!(!raw.contains("sk-secret-key"), "导出不应包含密钥");
             assert!(raw.contains("工作"));
             assert!(raw.contains("example.com/v1"));
+            assert!(raw.contains("\"mode\": \"precise\""), "导出应保留模式");
         }
 
         // 导入：密钥为空沿用本机密钥；分类一起导入

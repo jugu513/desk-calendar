@@ -1642,13 +1642,130 @@ html.view-widget body {
   cursor: pointer;
 }
 .ai-modal {
-  width: min(480px, 100%);
+  width: min(560px, 100%);
+}
+.ai-mode {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.ai-mode strong {
+  color: var(--accent);
+}
+.ai-mode-desc {
+  font-size: 11.5px;
+  color: var(--ink-3);
 }
 .ai-tip {
   margin: 0 0 12px;
   font-size: 12.5px;
   color: var(--ink-2);
   line-height: 1.7;
+}
+.ai-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ai-example {
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ai-example:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ai-plan,
+.ai-review {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.ai-sec-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+.ai-plan pre {
+  margin: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ai-review-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+.ai-badge {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ai-badge.ok {
+  background: rgba(46, 160, 90, 0.14);
+  color: #2e8b57;
+}
+.ai-badge.warn {
+  background: rgba(214, 140, 30, 0.16);
+  color: #b06a10;
+}
+.ai-review-text {
+  flex: 1;
+  min-width: 0;
+}
+.ai-mode-block {
+  margin: 12px 0 4px;
+}
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 8px 0;
+}
+.mode-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  padding: 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 11px;
+  background: var(--panel-2);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+.mode-opt span {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.mode-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.mode-opt.on strong {
+  color: var(--accent);
 }
 .ai-err {
   margin-top: 8px;

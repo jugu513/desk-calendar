@@ -22,7 +22,7 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 - Reminders: none / at start / 5, 15, 30, 60 minutes before / 1 day before; multiple reminders per event; Windows notifications, plus one summary notification for reminders missed in the last 24 hours at startup
 - Repeat: daily / weekly / monthly / yearly with interval and end date; weekly repeat can select multiple weekdays; edit or delete a single occurrence or the whole series
 - Categories: default Work / Life / Important, up to 12, editable; filter events by category, category colors on widget dots and month cells
-- AI new event: describe it in one sentence (e.g. "明天下午3点开会 1小时，提前15分钟提醒") and AI fills the form for you to confirm. Uses the built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; bring your own endpoint in Settings → AI. Text-only, no images
+- AI 智能增强 (AI enhancement): describe it in one sentence (e.g. "明天下午3点开会 1小时，提前15分钟提醒") and AI 智能增强 generates a DSL plan, reviews it, and executes it after you confirm; it can create, update, move and delete events. Three modes: Fast / Standard / Precise (快速 / 标准 / 精准) — Fast completes in one round, Standard generates then reviews once (default), Precise reviews in multiple rounds until approved. Uses the built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; you can fill in your own base URL / model / key in Settings → AI 智能增强. Text-only, no images
 - Manager window: large month view, selected-day list, today and next 7 days, search, create / edit / delete
 - Lunar dates, solar terms and festivals in the calendar grid
 - Chinese statutory holidays are read from `holidays.json` in the data folder and can be replaced
@@ -57,7 +57,7 @@ Default folder: `C:\Users\<user>\AppData\Roaming\桌面日程\`:
   logs\             startup logs
 ```
 
-Data stays on your machine and works offline. Network is used only by "check for updates" on the About page and by "AI 新建", which sends the sentence you typed to the AI endpoint (built-in Spark by default or your own). AI is text-only; the key stays in local `settings.json` and is stripped from exports and backups. Change the data folder, back up, clear backups, clear WebView cache, export / import zip and ICS in Settings → Data. Uninstall removes shortcuts and program files, then asks whether to delete the data.
+Data stays on your machine and works offline. Network is used only by "check for updates" on the About page and by "AI 智能增强", which sends your sentence, current date, categories and a summary of existing events to the AI endpoint (built-in Spark by default or your own). AI 智能增强 is text-only (no images); the key stays in local `settings.json` and is stripped from exports and backups. Change the data folder, back up, clear backups, clear WebView cache, export / import zip and ICS in Settings → Data. Uninstall removes shortcuts and program files, then asks whether to delete the data.
 
 See [docs/FAQ.md](docs/FAQ.md) (Chinese) for `holidays.json` format and details.
 

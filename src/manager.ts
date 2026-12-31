@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { lunarFullLabel, lunarInfo, type LunarKind } from "./lunar";
 import { addDaysStr, localDateStr, parseDateStr, weekdayIndexMon, WEEKDAY_CODES } from "./recurrence";
 import { applyAppTheme, colorVars, eventColorKey, EVENT_COLORS } from "./theme";
-import type { EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, ParsedEvent, Settings } from "./types";
+import type { AiPlan, EventInput, EventItem, HolidaysFile, ManagerAction, Occurrence, ParsedEvent, Settings } from "./types";
 import {
   $,
   escapeHtml,
@@ -53,7 +53,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         </nav>
         <div class="side-foot">
           <button class="btn btn-primary btn-block" data-act="new-event">${iconSvg("plus", 14)} 新建事件</button>
-          <button class="btn btn-block" data-act="ai-new">${iconSvg("ai", 14)} AI 新建</button>
+          <button class="btn btn-block" data-act="ai-new">${iconSvg("ai", 14)} AI 智能增强</button>
           <button class="btn btn-block" data-act="show-widget">${iconSvg("calendar", 14)} 显示日历挂件</button>
           <button class="btn btn-block" data-act="settings">${iconSvg("gear", 14)} 设置</button>
         </div>
@@ -661,45 +661,102 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   }
 
   function openAiDialog(): void {
+    const mode = settings?.ai?.mode || "standard";
+    const modeName = mode === "fast" ? "快速" : mode === "precise" ? "精准" : "标准";
+    const modeDesc = mode === "fast" ? "一轮完成" : mode === "precise" ? "多轮复核直到通过" : "生成后复核一轮";
+    const examples = [
+      "明天下午3点开会 1小时，提前15分钟提醒",
+      "后天上午9点体检 2小时，提前1天提醒",
+      "把明天的项目评审推迟到后天下午4点",
+    ];
     const wrap = document.createElement("div");
     wrap.className = "modal-mask";
     wrap.innerHTML = `
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
-        <h3>AI 新建事件</h3>
-        <p class="ai-tip">说一句话，AI 解析后填进表单，确认后再保存。例如：明天下午3点开会 1小时，提前15分钟提醒。</p>
+        <h3>AI 智能增强</h3>
+        <div class="ai-mode">当前模式：<strong>${modeName}</strong><span class="ai-mode-desc">${modeDesc}</span></div>
+        <p class="ai-tip">用一句话描述要安排的日程，AI 智能增强会生成日程计划（DSL），复核授权后再确认执行。例如：明天下午3点开会 1小时，提前15分钟提醒。</p>
         <label>怎么安排<input type="text" class="in-ai-text" maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
+        <div class="ai-examples">${examples.map((ex) => `<button type="button" class="ai-example" data-example="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`).join("")}</div>
         <div class="ai-err hidden"></div>
+        <div class="ai-plan hidden"><div class="ai-sec-title">日程计划</div><pre></pre></div>
+        <div class="ai-review hidden"><div class="ai-sec-title">复核</div><div class="ai-review-body"></div></div>
         <div class="modal-actions">
           <button class="btn" data-v="cancel">取消</button>
-          <button class="btn btn-primary" data-v="go">生成</button>
+          <button class="btn btn-primary" data-v="go">生成计划</button>
+          <button class="btn btn-primary ai-confirm hidden" data-v="apply">确认执行</button>
         </div>
       </div>`;
     document.body.appendChild(wrap);
     const input = wrap.querySelector(".in-ai-text") as HTMLInputElement;
     const errEl = wrap.querySelector(".ai-err") as HTMLElement;
     const goBtn = wrap.querySelector('[data-v="go"]') as HTMLButtonElement;
+    const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
+    const planBox = wrap.querySelector(".ai-plan") as HTMLElement;
+    const planPre = wrap.querySelector(".ai-plan pre") as HTMLElement;
+    const reviewBox = wrap.querySelector(".ai-review") as HTMLElement;
+    const reviewBody = wrap.querySelector(".ai-review-body") as HTMLElement;
     const close = () => wrap.remove();
+    let currentPlan: AiPlan | null = null;
+    let busy = false;
+    const showErr = (msg: string) => {
+      errEl.textContent = msg;
+      errEl.classList.remove("hidden");
+    };
+    const clearErr = () => errEl.classList.add("hidden");
     const submit = () => {
       const text = input.value.trim();
       if (!text) {
-        errEl.textContent = "先输入一句话";
-        errEl.classList.remove("hidden");
+        showErr("先输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
         return;
       }
-      errEl.classList.add("hidden");
+      if (settings && settings.ai && settings.ai.enabled === false) {
+        showErr("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        return;
+      }
+      clearErr();
       goBtn.disabled = true;
-      goBtn.textContent = "解析中…";
+      goBtn.textContent = "生成中…";
+      confirmBtn.classList.add("hidden");
+      currentPlan = null;
       void api
-        .parseEventNl(text)
-        .then((parsed) => {
-          close();
-          openEditor(undefined, parsed.date, parsed);
+        .aiPlanCalendar(text)
+        .then((res) => {
+          currentPlan = res;
+          goBtn.disabled = false;
+          goBtn.textContent = "重新生成";
+          planPre.textContent = res.plan;
+          planBox.classList.remove("hidden");
+          reviewBody.innerHTML = `<span class="ai-badge ${res.authorized ? "ok" : "warn"}">${res.authorized ? "已授权" : "待确认"}</span><span class="ai-review-text">${escapeHtml(res.review || "")}</span>`;
+          reviewBox.classList.remove("hidden");
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "确认执行";
+          confirmBtn.classList.remove("hidden");
         })
         .catch((err) => {
           goBtn.disabled = false;
-          goBtn.textContent = "生成";
-          errEl.textContent = String(err);
-          errEl.classList.remove("hidden");
+          goBtn.textContent = "生成计划";
+          showErr(String(err));
+        });
+    };
+    const apply = () => {
+      if (!currentPlan || busy) return;
+      busy = true;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "执行中…";
+      void api
+        .aiApplyCalendar(currentPlan.plan)
+        .then(async (res) => {
+          close();
+          const msg = res.messages && res.messages.length ? res.messages[0] : "已执行计划";
+          toast(msg);
+          await refresh();
+        })
+        .catch((err) => {
+          busy = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "确认执行";
+          showErr(String(err));
         });
     };
     wrap.addEventListener("click", (e) => {
@@ -708,10 +765,17 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         close();
         return;
       }
+      const ex = t.closest("[data-example]") as HTMLElement | null;
+      if (ex) {
+        input.value = ex.dataset.example || "";
+        input.focus();
+        return;
+      }
       if (t.dataset.v === "go") submit();
+      if (t.closest(".ai-confirm") || t.dataset.v === "apply") apply();
     });
     wrap.addEventListener("keydown", (e) => {
-      if ((e as KeyboardEvent).key === "Enter") {
+      if ((e as KeyboardEvent).key === "Enter" && (e.target as HTMLElement) === input) {
         e.preventDefault();
         submit();
       }
