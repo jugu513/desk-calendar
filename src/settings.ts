@@ -121,9 +121,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     body.innerHTML = `
       <section class="card">
         <h2>AI 智能增强</h2>
-        <p class="card-text">AI 智能增强默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <p class="card-text">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填就能用。想换自己的模型，填下面三项即可（OpenAI 兼容的 /chat/completions 接口）。</p>
         <div class="row">
-          <div class="row-main"><div class="row-title">启用 AI 智能增强</div><div class="row-desc">关闭后管理窗口的「AI 智能增强」会提示先到设置里打开。</div></div>
+          <div class="row-main"><div class="row-title">启用</div><div class="row-desc">关闭后，管理窗口里的 AI 智能增强会提示先到设置里开启。</div></div>
           <label class="switch"><input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /><span></span></label>
         </div>
         <div class="ai-mode-block">
@@ -137,15 +137,14 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
               )
               .join("")}
           </div>
-          <div class="row-desc">快速 = 一轮完成；标准 = 生成后复核一轮（默认）；精准 = 多轮复核直到通过。</div>
         </div>
         <div class="ai-form">
           <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
           <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="card-text">AI 智能增强只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会自动去掉。</p>
-        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存 AI 智能增强设置</button></div>
+        <p class="card-text">只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会去掉。</p>
+        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存设置</button></div>
       </section>`;
   }
 
@@ -450,11 +449,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           return;
         }
         if (Array.from(model).length > 60) {
-          toast("AI 智能增强模型名太长，最多 60 个字符");
+          toast("模型名太长，最多 60 个字符");
           return;
         }
         if (Array.from(api_key).length > 200) {
-          toast("AI 智能增强密钥太长");
+          toast("密钥太长");
           return;
         }
         void api
@@ -462,7 +461,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           .then((saved) => {
             settings = saved;
             render();
-            toast("AI 智能增强设置已保存");
+            toast("设置已保存");
           })
           .catch((err) => toast(String(err)));
         break;

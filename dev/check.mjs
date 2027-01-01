@@ -169,6 +169,42 @@ check(readme.includes("留痕") && readme.includes("撤回") && readme.includes(
 check(read("docs/FAQ.md").includes("ai-history.json") && read("docs/FAQ.md").includes("撤回"), "FAQ 说明操作记录与撤回");
 check(read("docs/FAQ.md").includes("轮询") && readme.includes("严格"), "文档说明严格选项选择与轮询重试");
 check(configTs.includes("留痕") && configTs.includes("撤回"), "更新日志包含操作留痕与撤回");
+check(configTs.includes("界面统一与文案精修"), "更新日志包含界面统一与文案精修");
+
+// 界面统一与文案精修
+const stylesCss = read("src/styles.css");
+check(
+  stylesCss.includes('"Microsoft YaHei UI"') &&
+    stylesCss.includes("--font-mono: ui-monospace") &&
+    stylesCss.includes("--radius-lg: 12px") &&
+    stylesCss.includes("--shadow-modal"),
+  "共享样式变量统一",
+);
+check(
+  stylesCss.includes("--bg: #f4f1ea") &&
+    stylesCss.includes("--bg: #1b1a18") &&
+    stylesCss.includes("--accent: #c26a32") &&
+    stylesCss.includes("--accent: #dd8a52"),
+  "保留暖橙棕主题色与统一中性色",
+);
+check(
+  managerTs.includes("确认计划后才会执行") && managerTs.includes("类型：") && managerTs.includes("检查通过") && managerTs.includes("需确认"),
+  "AI 对话框文案精简与复核状态",
+);
+check(
+  aiRs.includes("AI 智能增强未开启，请先到设置里开启") &&
+    mockTs.includes("AI 智能增强未开启，请先到设置里开启") &&
+    managerTs.includes("AI 智能增强未开启，请先到设置里开启"),
+  "未开启提示统一",
+);
+check(
+  settingsTs.includes("保存设置") && !settingsTs.includes("保存 AI 智能增强设置") && settingsTs.includes(">启用<"),
+  "设置页文案精简",
+);
+check(
+  readme.includes("检查通过 / 需确认") && read("docs/FAQ.md").includes("检查通过") && readmeEn.includes("检查通过 / 需确认"),
+  "文档同步界面文案",
+);
 
 // 本轮修复：内置密钥边界、https 校验、提示词注入隔离、原子执行、撤回顺序、同名歧义、上下文、轮数、对话框
 check(

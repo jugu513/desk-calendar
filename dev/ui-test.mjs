@@ -72,6 +72,26 @@ try {
   await page.reload();
   await page.waitForSelector(".cal-grid");
 
+  // 共享样式统一：字体栈、按钮高度、卡片圆角
+  const baseStyles = await page.evaluate(() => {
+    const cs = (sel) => {
+      const el = document.querySelector(sel);
+      return el ? getComputedStyle(el) : null;
+    };
+    const body = cs("body");
+    const btn = cs(".toolbar .btn");
+    const card = cs(".cal-card");
+    return {
+      font: body ? body.fontFamily : "",
+      btnHeight: btn ? btn.height : "",
+      btnRadius: btn ? btn.borderRadius : "",
+      cardRadius: card ? card.borderRadius : "",
+    };
+  });
+  check(baseStyles.font.includes("Microsoft YaHei UI"), "统一字体栈");
+  check(baseStyles.btnHeight === "32px" && baseStyles.btnRadius === "8px", "按钮统一高度与圆角");
+  check(baseStyles.cardRadius === "10px", "卡片圆角统一");
+
   // 1. 管理窗口：月历、选中日事件、未来 7 天、农历
   check((await page.locator(".cal-grid .cal-cell").count()) === 42, "管理窗口渲染 6x7 月历格子");
   check((await page.locator(".cal-cell.today").count()) === 1, "今日高亮");
@@ -86,6 +106,7 @@ try {
   await page.dblclick(`.cal-cell[data-date="${localDate(2)}"]`);
   await page.waitForSelector(".modal-form");
   check((await page.locator(".in-date").inputValue()) === localDate(2), "管理窗口双击日期新建事件并预填日期");
+  check((await page.locator(".modal-form").evaluate((el) => getComputedStyle(el).borderRadius)) === "12px", "弹窗圆角统一为 12px");
   await page.click('.modal-form [data-v="cancel"]');
   await page.waitForSelector(".modal-form", { state: "detached" });
 
@@ -173,6 +194,25 @@ try {
   check((await page.locator(".ev-item").count()) === allCount, "切回「全部」分类");
 
   // AI 智能增强：严格选型 → 生成计划 → 复核授权 → 确认执行 → 操作记录 → 撤回
+  const aiOffMsg = await page.evaluate(async () => {
+    const key = "deskcalendar-mock-v1";
+    const raw = JSON.parse(localStorage.getItem(key));
+    const prev = raw.settings.ai.enabled;
+    raw.settings.ai.enabled = false;
+    localStorage.setItem(key, JSON.stringify(raw));
+    let msg = "";
+    try {
+      await window.__deskMockInvoke("ai_plan_calendar", { instruction: "明天开会" });
+    } catch (e) {
+      msg = String(e && e.message ? e.message : e);
+    } finally {
+      const after = JSON.parse(localStorage.getItem(key));
+      after.settings.ai.enabled = prev;
+      localStorage.setItem(key, JSON.stringify(after));
+    }
+    return msg;
+  });
+  check(aiOffMsg.includes("AI 智能增强未开启，请先到设置里开启"), "未开启提示文案统一");
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal").getAttribute("role")) === "dialog" && (await page.locator(".ai-modal").getAttribute("aria-modal")) === "true", "AI 智能增强弹窗带 dialog / aria-modal 属性");
@@ -183,22 +223,40 @@ try {
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()).includes("AI 智能增强"), "AI 智能增强弹窗标题");
   check((await page.locator(".ai-modal").textContent()).includes("标准"), "AI 智能增强弹窗显示当前模式");
+  check((await page.locator(".ai-modal").evaluate((el) => Math.round(el.getBoundingClientRect().width))) === 520, "AI 弹窗宽度 520px");
+  check((await page.locator(".ai-history-empty").textContent()).includes("还没有操作记录"), "空操作记录提示简短");
   await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
   await page.click('.ai-modal [data-v="go"]');
   await page.waitForSelector(".ai-plan:not(.hidden)");
   const planText = await page.locator(".ai-plan").textContent();
+  const planStyle = await page.locator(".ai-plan").evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { radius: cs.borderRadius, bg: cs.backgroundColor, overflow: cs.overflowY, maxHeight: cs.maxHeight };
+  });
+  check(
+    planStyle.radius === "8px" && planStyle.bg === "rgb(241, 237, 228)" && planStyle.overflow === "auto" && planStyle.maxHeight === "200px",
+    "AI 计划区样式统一",
+  );
   check(planText.includes("create"), "AI 智能增强生成 DSL 计划");
   check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "AI 智能增强计划包含标题 / 日期 / 时间");
   check(planText.includes("remind=15"), "AI 智能增强计划包含提醒");
   const choiceText = await page.locator(".ai-choice").textContent();
-  check(choiceText.includes("AI 判定：新建事件") && choiceText.includes("共 3 轮"), "AI 智能增强显示判定与含选择尝试的总轮数");
+  check(choiceText.includes("类型：新建事件") && choiceText.includes("3 轮"), "AI 智能增强显示类型与含选择尝试的总轮数");
   const reviewText = await page.locator(".ai-review").textContent();
-  check(reviewText.includes("已授权") || reviewText.includes("待确认"), "AI 智能增强显示复核结果");
+  check(reviewText.includes("检查通过") || reviewText.includes("需确认"), "AI 智能增强显示复核结果");
   await page.click(".ai-confirm");
   await page.waitForTimeout(500);
   check(await page.locator(".ai-modal").isVisible(), "AI 智能增强执行成功后对话框保持打开");
   check((await page.locator(".ai-history-item").first().textContent()).includes("开会"), "执行成功后最新操作记录出现在对话框中");
   check(((await page.locator(".ai-history-item").first().getAttribute("class")) || "").includes("highlight"), "执行成功后最新操作记录高亮");
+  const histStyle = await page.locator(".ai-history-item").first().evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { radius: cs.borderRadius, paddingTop: cs.paddingTop, paddingLeft: cs.paddingLeft, fontSize: cs.fontSize };
+  });
+  check(
+    histStyle.radius === "10px" && histStyle.paddingTop === "10px" && histStyle.paddingLeft === "12px",
+    "操作记录行样式统一",
+  );
   await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
   await page.waitForTimeout(200);
@@ -236,7 +294,7 @@ try {
   await page.waitForSelector(".ai-plan:not(.hidden)");
   const movePlan = await page.locator(".ai-plan").textContent();
   check(movePlan.includes("move"), "AI 智能增强移动类需求生成 move 计划");
-  check((await page.locator(".ai-choice").textContent()).includes("AI 判定：移动日期/时间"), "AI 智能增强移动类需求严格选型");
+  check((await page.locator(".ai-choice").textContent()).includes("类型：移动日期/时间"), "AI 智能增强移动类需求严格选型");
   await page.click(".ai-confirm");
   await page.waitForTimeout(500);
   check(await page.locator(".ai-modal").isVisible(), "AI 智能增强移动执行成功后对话框保持打开");
@@ -519,6 +577,8 @@ try {
   await settings.waitForSelector(".mode-grid");
   check((await settings.locator('.tab[data-tab="ai"]').textContent()).includes("AI 智能增强"), "设置页签为 AI 智能增强");
   check((await settings.locator(".card h2").first().textContent()).includes("AI 智能增强"), "设置页标题为 AI 智能增强");
+  check((await settings.locator('[data-act="save-ai"]').textContent()).trim() === "保存设置", "设置页保存按钮文案精简");
+  check((await settings.locator(".row-title").first().textContent()).trim() === "启用", "设置页启用开关文案精简");
   check((await settings.locator(".mode-opt").count()) === 3, "AI 智能增强提供三档模式");
   await settings.click('.mode-opt[data-mode="precise"]');
   await settings.click('[data-act="save-ai"]');

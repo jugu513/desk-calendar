@@ -715,15 +715,15 @@ impl Store {
             );
         }
         if s.ai.base_url.chars().count() > 300 {
-            return Err("AI 智能增强接口地址太长".into());
+            return Err("接口地址太长".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
-            return Err("AI 智能增强模型名太长，最多 60 个字符".into());
+            return Err("模型名太长，最多 60 个字符".into());
         }
         s.ai.api_key = s.ai.api_key.trim().to_string();
         if s.ai.api_key.chars().count() > 200 {
-            return Err("AI 智能增强密钥太长".into());
+            return Err("密钥太长".into());
         }
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         self.settings = s;

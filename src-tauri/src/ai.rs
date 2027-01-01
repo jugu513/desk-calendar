@@ -89,7 +89,7 @@ pub fn mode_label(m: &str) -> &'static str {
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
@@ -118,22 +118,22 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
             return Err(match code {
-                401 | 403 => "AI 智能增强密钥无效或没有权限，请到 设置 → AI 智能增强 检查".into(),
-                404 => "AI 智能增强接口地址不对，找不到 chat/completions".into(),
-                429 => "AI 智能增强请求太频繁，稍后再试".into(),
-                500..=599 => "AI 智能增强服务暂时不可用，稍后再试".into(),
-                _ => format!("AI 智能增强请求失败（HTTP {code}）"),
+                401 | 403 => "密钥无效或没有权限，请到设置里检查".into(),
+                404 => "接口地址不对，找不到 chat/completions".into(),
+                429 => "请求太频繁，稍后再试".into(),
+                500..=599 => "服务暂时不可用，稍后再试".into(),
+                _ => format!("请求失败（HTTP {code}）"),
             })
         }
-        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 智能增强服务：{t}")),
+        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 服务：{t}")),
     };
-    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 智能增强返回格式不对: {e}"))?;
+    let value: serde_json::Value = resp.into_json().map_err(|e| format!("返回格式不对：{e}"))?;
     if let Some(err) = value.get("error") {
         let msg = err
             .get("message")
             .and_then(|v| v.as_str())
-            .unwrap_or("AI 智能增强返回错误");
-        return Err(format!("AI 智能增强返回错误：{msg}"));
+            .unwrap_or("未知错误");
+        return Err(format!("AI 服务返回错误：{msg}"));
     }
     let text = value
         .get("choices")
@@ -144,7 +144,7 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     if text.is_empty() {
-        return Err("AI 智能增强没有返回内容，请换个说法再试".into());
+        return Err("没有返回内容，请换个说法再试".into());
     }
     Ok(text)
 }
@@ -181,12 +181,12 @@ fn strip_code_fence(raw: &str) -> String {
 fn normalize_parsed(mut p: ParsedEvent) -> Result<ParsedEvent, String> {
     p.title = p.title.trim().to_string();
     if p.title.is_empty() {
-        return Err("AI 智能增强没识别出事件标题，请换个说法再试".into());
+        return Err("没识别出事件标题，请换个说法再试".into());
     }
     if p.title.chars().count() > 200 {
         p.title = p.title.chars().take(200).collect();
     }
-    let d = parse_date(&p.date).map_err(|_| "AI 智能增强没识别出日期，请换个说法再试".to_string())?;
+    let d = parse_date(&p.date).map_err(|_| "没识别出日期，请换个说法再试".to_string())?;
     p.date = d.format("%Y-%m-%d").to_string();
     if p.all_day {
         p.start_time.clear();
@@ -216,15 +216,15 @@ pub fn parse_event_json(raw: &str) -> Result<ParsedEvent, String> {
     let cleaned = strip_code_fence(raw);
     let start = cleaned
         .find('{')
-        .ok_or_else(|| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .ok_or_else(|| "返回的内容不是预期的格式，请换个说法再试".to_string())?;
     let end = cleaned
         .rfind('}')
-        .ok_or_else(|| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .ok_or_else(|| "返回的内容不是预期的格式，请换个说法再试".to_string())?;
     if end < start {
-        return Err("AI 智能增强返回的内容不是预期的格式，请换个说法再试".into());
+        return Err("返回的内容不是预期的格式，请换个说法再试".into());
     }
     let parsed: ParsedEvent = serde_json::from_str(&cleaned[start..=end])
-        .map_err(|_| "AI 智能增强返回的内容不是预期的格式，请换个说法再试".to_string())?;
+        .map_err(|_| "返回的内容不是预期的格式，请换个说法再试".to_string())?;
     normalize_parsed(parsed)
 }
 
@@ -400,7 +400,7 @@ where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     if options.is_empty() {
         return Err("AI 智能增强没有可选的操作选项".into());
@@ -456,7 +456,7 @@ where
     V: Fn(&str) -> Result<(), String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_gen = plan_max_generations(&mode);
@@ -873,7 +873,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = plan_with(&ai, "sys", "开会", |_s, _u| panic!("未开启不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
         assert!(err.contains("未开启"));
     }
 
@@ -916,7 +916,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = run_plan(&ai, "sys", "user").unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
     }
 
     const OP_OPTIONS: [(&str, &str); 4] = [
@@ -1002,7 +1002,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = choose_with(&ai, "q", &OP_OPTIONS, |_s, _u| panic!("未开启不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
     }
 
     #[test]
@@ -1116,6 +1116,6 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = run_plan_checked(&ai, "sys", "user", |_p: &str| Ok(())).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
     }
 }

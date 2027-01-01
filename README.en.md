@@ -62,7 +62,7 @@ Portable exe, no installer. The calendar grid shows lunar dates, solar terms and
 3. Tray: left-click shows the widget, double-click opens the manager; right-click for toggle, new event, today and upcoming events, settings and quit.
 4. Default hotkey `Ctrl+Alt+C` toggles the widget. Change it in Settings → General.
 5. The manager has two tabs: Calendar (month view, selected day, today and next 7 days) and Events (search, edit, delete).
-6. For AI 智能增强, open it from the manager sidebar, describe the schedule, confirm the plan, then undo any operation from the "操作记录" (history) list inside the dialog.
+6. For AI 智能增强, open it from the manager sidebar, describe the schedule, review the plan (the dialog shows the detected type and round count, and the review status as 检查通过 / 需确认), confirm it, then undo any operation from the "操作记录" (history) list inside the dialog.
 
 ## Data
 

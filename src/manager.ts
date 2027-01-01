@@ -692,7 +692,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
         <h3>AI 智能增强</h3>
         <div class="ai-mode">当前模式：<strong>${modeName}</strong><span class="ai-mode-desc">${modeDesc}</span></div>
-        <p class="ai-tip">用一句话描述要安排的日程，AI 智能增强会生成日程计划（DSL），复核授权后再确认执行。例如：明天下午3点开会 1小时，提前15分钟提醒。</p>
+        <p class="ai-tip">输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒。确认计划后才会执行。</p>
         <label>怎么安排<input type="text" class="in-ai-text" maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
         <div class="ai-examples">${examples.map((ex) => `<button type="button" class="ai-example" data-example="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`).join("")}</div>
         <div class="ai-err hidden"></div>
@@ -764,7 +764,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         return;
       }
       if (settings && settings.ai && settings.ai.enabled === false) {
-        showErr("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        showErr("AI 智能增强未开启，请先到设置里开启");
         return;
       }
       clearErr();
@@ -782,10 +782,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           goBtn.disabled = false;
           goBtn.textContent = "重新生成";
           planPre.textContent = res.plan;
-          choiceEl.textContent = `AI 判定：${aiChoiceLabel(res.choice)} · 共 ${res.rounds} 轮`;
+          choiceEl.textContent = `类型：${aiChoiceLabel(res.choice)} · ${res.rounds} 轮`;
           choiceEl.classList.remove("hidden");
           planBox.classList.remove("hidden");
-          reviewBody.innerHTML = `<span class="ai-badge ${res.authorized ? "ok" : "warn"}">${res.authorized ? "已授权" : "待确认"}</span><span class="ai-review-text">${escapeHtml(res.review || "")}</span>`;
+          reviewBody.innerHTML = `<span class="ai-badge ${res.authorized ? "ok" : "warn"}">${res.authorized ? "检查通过" : "需确认"}</span><span class="ai-review-text">${escapeHtml(res.review || "")}</span>`;
           reviewBox.classList.remove("hidden");
           confirmBtn.disabled = false;
           confirmBtn.textContent = "确认执行";
@@ -807,7 +807,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         .aiApplyCalendar(currentInstruction || input.value.trim(), currentPlan)
         .then(async (res) => {
           if (!alive()) return;
-          const msg = res.messages && res.messages.length ? res.messages[0] : "已执行计划";
+          const msg = res.messages && res.messages.length ? res.messages[0] : "已执行";
           toast(msg);
           await refresh();
           await loadAiHistory();

@@ -993,11 +993,11 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       ai.enabled = ai.enabled !== false;
       ai.base_url = String(ai.base_url || "").trim().replace(/\/+$/, "");
       if (ai.base_url && !validAiBaseUrl(ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
-      if (Array.from(ai.base_url).length > 300) throw new Error("AI 智能增强接口地址太长");
+      if (Array.from(ai.base_url).length > 300) throw new Error("接口地址太长");
       ai.model = String(ai.model || "").trim();
-      if (Array.from(ai.model).length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
+      if (Array.from(ai.model).length > 60) throw new Error("模型名太长，最多 60 个字符");
       ai.api_key = String(ai.api_key || "").trim();
-      if (Array.from(ai.api_key).length > 200) throw new Error("AI 智能增强密钥太长");
+      if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
       ai.mode = mockMode(ai.mode);
       incoming.ai = ai;
       s.settings = incoming;
@@ -1023,10 +1023,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_plan_calendar": {
       const instruction = String(args.instruction || "").trim();
-      if (!instruction) throw new Error("先描述要安排的日程，例如：明天下午3点开会 1小时，提前15分钟提醒");
+      if (!instruction) throw new Error("输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
       if (instruction.length > 500) throw new Error("这句话太长了，最多 500 字");
       const ai = s.settings.ai || defaultAi();
-      if (ai.enabled === false) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (ai.enabled === false) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const mode = mockMode(ai.mode);
       const plan = buildMockPlan(instruction, s);
       const choice = mockChoice(instruction);
@@ -1034,8 +1034,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         mode === "fast"
           ? "快速模式：直接生成，未做复核"
           : mode === "precise"
-            ? "精准模式：多轮复核通过，计划满足需求，操作与参数完整"
-            : "标准模式：复核通过，计划满足需求，操作与参数完整";
+            ? "精准模式：多轮检查通过"
+            : "标准模式：检查通过";
       return {
         mode,
         plan,
