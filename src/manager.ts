@@ -16,6 +16,7 @@ import {
   remindersLabel,
   repeatLabel,
   REPEAT_LABELS,
+  setupModal,
   toast,
   weekdayName,
 } from "./ui";
@@ -501,7 +502,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     document.body.appendChild(wrap);
 
     const q = <T extends HTMLElement>(sel: string) => wrap.querySelector(sel) as T;
-    const close = () => wrap.remove();
+    const close = setupModal(wrap);
 
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
@@ -674,7 +675,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       }
     });
 
-    setTimeout(() => q<HTMLInputElement>(".in-title").focus(), 30);
   }
 
   function openAiDialog(): void {
@@ -719,7 +719,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const reviewBox = wrap.querySelector(".ai-review") as HTMLElement;
     const reviewBody = wrap.querySelector(".ai-review-body") as HTMLElement;
     const historyBox = wrap.querySelector(".ai-history") as HTMLElement;
-    const close = () => wrap.remove();
+    const close = setupModal(wrap);
+    const alive = () => wrap.isConnected;
     let currentPlan: AiPlan | null = null;
     let currentInstruction = "";
     let busy = false;
@@ -741,7 +742,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           const canUndo = !h.undone && h.undoable;
           const status = h.undone ? "已撤回" : canUndo ? "可撤回" : "不可撤回";
           const msg = h.messages && h.messages.length ? h.messages.join("；") : h.review || "";
-          const note = h.undone && h.undo_note ? ` · ${escapeHtml(h.undo_note)}` : "";
+          const note = (h.undone || !h.undoable) && h.undo_note ? ` · ${escapeHtml(h.undo_note)}` : "";
           return `<div class="ai-history-item" data-hid="${escapeHtml(h.id)}">
             <div class="ai-history-head">
               <span class="ai-history-time">${escapeHtml(h.at)}</span>
@@ -775,6 +776,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       void api
         .aiPlanCalendar(text)
         .then((res) => {
+          if (!alive()) return;
           currentPlan = res;
           currentInstruction = text;
           goBtn.disabled = false;
@@ -790,6 +792,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           confirmBtn.classList.remove("hidden");
         })
         .catch((err) => {
+          if (!alive()) return;
           goBtn.disabled = false;
           goBtn.textContent = "生成计划";
           showErr(String(err));
@@ -803,13 +806,25 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       void api
         .aiApplyCalendar(currentInstruction || input.value.trim(), currentPlan)
         .then(async (res) => {
-          close();
+          if (!alive()) return;
           const msg = res.messages && res.messages.length ? res.messages[0] : "已执行计划";
           toast(msg);
           await refresh();
           await loadAiHistory();
+          if (!alive()) return;
+          busy = false;
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "已执行";
+          renderHistory();
+          const latest = historyBox.querySelector(".ai-history-item") as HTMLElement | null;
+          if (latest) {
+            latest.scrollIntoView({ block: "nearest" });
+            latest.classList.add("highlight");
+            window.setTimeout(() => latest.classList.remove("highlight"), 1500);
+          }
         })
         .catch((err) => {
+          if (!alive()) return;
           busy = false;
           confirmBtn.disabled = false;
           confirmBtn.textContent = "确认执行";
@@ -836,13 +851,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           void api
             .aiHistoryUndo(hid)
             .then(async (msg) => {
+              if (!alive()) return;
               undoBusy = false;
               toast(msg || "已撤回");
               await refresh();
               await loadAiHistory();
+              if (!alive()) return;
               renderHistory();
             })
             .catch((err) => {
+              if (!alive()) return;
               undoBusy = false;
               showErr(String(err));
             });
@@ -858,7 +876,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         submit();
       }
     });
-    setTimeout(() => input.focus(), 30);
   }
 
   function chooseDeleteScope(title: string, date: string): Promise<"single" | "series" | null> {
@@ -876,8 +893,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           </div>
         </div>`;
       document.body.appendChild(wrap);
+      let settled = false;
+      const close = setupModal(wrap, {
+        onClose: () => {
+          if (!settled) resolve(null);
+        },
+      });
       const done = (v: "single" | "series" | null) => {
-        wrap.remove();
+        if (settled) return;
+        settled = true;
+        close();
         resolve(v);
       };
       wrap.addEventListener("click", (e) => {
@@ -891,7 +916,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         if (v === "single") done("single");
         if (v === "series") done("series");
       });
-      (wrap.querySelector('[data-v="series"]') as HTMLElement)?.focus();
     });
   }
 

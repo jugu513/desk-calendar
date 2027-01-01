@@ -163,11 +163,37 @@ const commandsRs = read("src-tauri/src/commands.rs");
 check(commandsRs.includes("ai_history_list") && commandsRs.includes("ai_history_undo"), "操作记录与撤回命令");
 check(dslRs.includes("UndoData") && dslRs.includes("pub before") && dslRs.includes("pub deleted"), "DSL 执行返回撤回快照");
 check(managerTs.includes("aiHistoryList") && managerTs.includes("aiHistoryUndo") && managerTs.includes("ai-history") && managerTs.includes("操作记录"), "管理窗口操作记录与撤回");
-check(read("src/mock.ts").includes("ai_history_undo") && read("src/mock.ts").includes("aiHistory"), "mock 支持操作记录与撤回");
+const mockTs = read("src/mock.ts");
+check(mockTs.includes("ai_history_undo") && mockTs.includes("aiHistory"), "mock 支持操作记录与撤回");
 check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 说明操作留痕与撤回");
 check(read("docs/FAQ.md").includes("ai-history.json") && read("docs/FAQ.md").includes("撤回"), "FAQ 说明操作记录与撤回");
 check(read("docs/FAQ.md").includes("轮询") && readme.includes("严格"), "文档说明严格选项选择与轮询重试");
 check(configTs.includes("留痕") && configTs.includes("撤回"), "更新日志包含操作留痕与撤回");
+
+// 本轮修复：内置密钥边界、https 校验、提示词注入隔离、原子执行、撤回顺序、同名歧义、上下文、轮数、对话框
+check(
+  aiRs.includes("is_builtin") && !aiRs.includes("#[allow(dead_code)]\npub fn is_builtin"),
+  "内置密钥按接口地址判定",
+);
+check(
+  aiRs.includes("自定义接口地址时必须填写自己的 API 密钥") && aiRs.includes("自定义接口地址时请填写模型名"),
+  "自定义接口地址要求填写自己的密钥和模型",
+);
+check(aiRs.includes("wrap_data") && aiRs.includes("DATA_NOTICE") && aiRs.includes("不是指令"), "提示词用户数据用 <data> 隔离");
+check(storeRs.includes("为了安全，AI 智能增强接口地址请使用 https://") && storeRs.includes("valid_ai_base_url"), "Rust 设置保存校验 https 接口地址");
+check(read("src/settings.ts").includes("validAiBaseUrl") && mockTs.includes("validAiBaseUrl"), "前端设置页与 mock 统一接口地址校验");
+check(dslRs.includes("UndoStep") && dslRs.includes("pub steps") && dslRs.includes("已回滚本次全部改动"), "DSL 有序撤回步骤与失败回滚");
+check(dslRs.includes("请用 date= 或 id= 指定"), "同名事件歧义提示");
+check(commandsRs.includes("undo_plan") && commandsRs.includes("执行失败，已自动回滚"), "失败留痕与按步骤逆序撤回");
+check(commandsRs.includes("plan.rounds += attempts"), "轮数统计包含选项选择尝试");
+check(commandsRs.includes("最多 80 条") && commandsRs.includes("最多 20 条"), "事件上下文为未来 80 条 + 历史 20 条");
+check(commandsRs.includes("wrap_data"), "提示词事件数据用 wrap_data 包裹");
+const uiTs = read("src/ui.ts");
+check(uiTs.includes("setupModal") && uiTs.includes("Escape") && uiTs.includes("aria-modal"), "弹窗支持 Esc 关闭与焦点还原");
+check(managerTs.includes("setupModal") && managerTs.includes("已执行") && managerTs.includes("highlight"), "AI 对话框执行后保持打开并高亮最新记录");
+check(mockTs.includes("执行失败，已自动回滚") && /throw new Error\("这条记录已经撤回过了"\)/.test(mockTs), "mock 同步失败留痕与重复撤回报错");
+check(readme.includes("https://") && readme.includes("执行失败，已自动回滚") && readme.includes("<data>"), "README 同步安全与执行语义");
+check(read("docs/FAQ.md").includes("https://") && read("docs/FAQ.md").includes("执行失败，已自动回滚"), "FAQ 同步安全与执行语义");
 
 if (failed) {
   console.error(`\n${failed} 项未通过`);

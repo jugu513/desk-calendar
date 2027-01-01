@@ -1,3 +1,13 @@
+export const AI_BASE_URL_ERROR =
+  "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+
+/// AI 接口地址安全校验：空或 https://；本机调试允许 http://localhost / http://127.0.0.1（可带端口和路径）。
+export function validAiBaseUrl(raw: string): boolean {
+  const url = String(raw || "").trim();
+  if (!url || url.startsWith("https://")) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1)(?:[:/]|$)/.test(url);
+}
+
 export function escapeHtml(s: string): string {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -39,6 +49,50 @@ export function toast(message: string, ms = 2400): void {
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
 }
 
+export interface ModalOptions {
+  initialFocus?: HTMLElement | null;
+  onClose?: () => void;
+}
+
+const MODAL_FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/// 通用模态弹窗辅助：Esc 关闭、打开时聚焦首个可聚焦元素、关闭时移除监听并还原焦点。
+/// 返回关闭函数；调用方应统一通过它关闭弹窗。
+export function setupModal(wrap: HTMLElement, opts: ModalOptions = {}): () => void {
+  const prev = document.activeElement as HTMLElement | null;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKey, true);
+    if (wrap.isConnected) wrap.remove();
+    if (opts.onClose) opts.onClose();
+    if (prev && prev.isConnected && typeof prev.focus === "function") prev.focus();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  let target: HTMLElement | null = opts.initialFocus || null;
+  if (!target) {
+    const focusables = Array.from(wrap.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)).filter(
+      (el) => el.offsetParent !== null,
+    );
+    target = focusables[0] || null;
+    if (!target) {
+      target = wrap.querySelector<HTMLElement>(".modal-box");
+      if (target) target.tabIndex = -1;
+    }
+  }
+  if (target) target.focus();
+  return close;
+}
+
 export function modalConfirm(opts: { title: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }): Promise<boolean> {
   return new Promise((resolve) => {
     const wrap = document.createElement("div");
@@ -53,8 +107,18 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    let settled = false;
+    const confirmBtn = wrap.querySelector('[data-v="1"]') as HTMLElement | null;
+    const close = setupModal(wrap, {
+      initialFocus: confirmBtn,
+      onClose: () => {
+        if (!settled) resolve(false);
+      },
+    });
     const done = (v: boolean) => {
-      wrap.remove();
+      if (settled) return;
+      settled = true;
+      close();
       resolve(v);
     };
     wrap.addEventListener("click", (e) => {
@@ -64,7 +128,6 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
       if (v === "0") done(false);
       if (v === "1") done(true);
     });
-    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
   });
 }
 

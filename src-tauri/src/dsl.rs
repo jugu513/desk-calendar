@@ -6,7 +6,17 @@ use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 撤回数据：本次新建事件 ids、被 update / move 的原事件快照、被删除的原事件快照。
+/// 单条可撤回步骤：按执行顺序记录，撤回时逆序处理。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UndoStep {
+    Create { id: String },
+    Update { before: EventInput },
+    Delete { before: EventInput },
+}
+
+/// 撤回数据：本次新建事件 ids、被 update / move 的原事件快照、被删除的原事件快照；
+/// 新增有序步骤 steps，旧字段保留用于反序列化兼容旧记录。
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct UndoData {
     #[serde(default)]
@@ -15,11 +25,34 @@ pub struct UndoData {
     pub before: Vec<EventInput>,
     #[serde(default)]
     pub deleted: Vec<EventInput>,
+    #[serde(default)]
+    pub steps: Vec<UndoStep>,
 }
 
 impl UndoData {
     pub fn is_empty(&self) -> bool {
-        self.created.is_empty() && self.before.is_empty() && self.deleted.is_empty()
+        self.created.is_empty()
+            && self.before.is_empty()
+            && self.deleted.is_empty()
+            && self.steps.is_empty()
+    }
+
+    /// 取有序撤回步骤；旧记录没有 steps 时按 created / before / deleted 转换。
+    pub fn effective_steps(&self) -> Vec<UndoStep> {
+        if !self.steps.is_empty() {
+            return self.steps.clone();
+        }
+        let mut out = Vec::new();
+        for id in &self.created {
+            out.push(UndoStep::Create { id: id.clone() });
+        }
+        for before in &self.before {
+            out.push(UndoStep::Update { before: before.clone() });
+        }
+        for before in &self.deleted {
+            out.push(UndoStep::Delete { before: before.clone() });
+        }
+        out
     }
 }
 
@@ -57,6 +90,7 @@ pub struct UpdateOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoveOp {
     pub title: String,
+    pub id: Option<String>,
     pub date: String,
     pub start: Option<String>,
     pub end: Option<String>,
@@ -65,6 +99,7 @@ pub struct MoveOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteOp {
     pub title: String,
+    pub id: Option<String>,
     pub date: Option<String>,
 }
 
@@ -385,7 +420,7 @@ fn parse_update(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) ->
 }
 
 fn parse_move(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) -> Result<MoveOp, String> {
-    let allowed = ["date", "start", "end"];
+    let allowed = ["date", "start", "end", "id"];
     if pos.len() != 1 {
         return Err(format!(
             "第 {line_no} 行：move 需要一个标题，例如 move \"开会\" date=2027-01-02"
@@ -397,6 +432,10 @@ fn parse_move(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) -> R
         .get("date")
         .ok_or_else(|| format!("第 {line_no} 行：move 缺少 date 参数"))?;
     let date = parse_date_arg(date, "date", line_no)?;
+    let id = map
+        .get("id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let start = match map.get("start") {
         Some(v) => Some(parse_time_arg(v, "start", line_no)?),
         None => None,
@@ -407,6 +446,7 @@ fn parse_move(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) -> R
     };
     Ok(MoveOp {
         title,
+        id,
         date,
         start,
         end,
@@ -414,7 +454,7 @@ fn parse_move(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) -> R
 }
 
 fn parse_delete(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) -> Result<DeleteOp, String> {
-    let allowed = ["date"];
+    let allowed = ["date", "id"];
     if pos.len() != 1 {
         return Err(format!(
             "第 {line_no} 行：delete 需要一个标题，例如 delete \"开会\""
@@ -422,11 +462,15 @@ fn parse_delete(pos: Vec<String>, kvs: Vec<(String, String)>, line_no: usize) ->
     }
     let title = clean_title(&pos[0], line_no)?;
     let map = kv_map(kvs, &allowed, line_no)?;
+    let id = map
+        .get("id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let date = match map.get("date") {
         Some(v) => Some(parse_date_arg(v, "date", line_no)?),
         None => None,
     };
-    Ok(DeleteOp { title, date })
+    Ok(DeleteOp { title, id, date })
 }
 
 /// 解析日程 DSL 计划：每行一个操作，支持 # 注释、双引号字符串和 key=value 参数。
@@ -508,6 +552,16 @@ fn time_label(ev: &Event) -> String {
     }
 }
 
+fn candidate_label(ev: &Event) -> String {
+    if ev.all_day {
+        format!("{}（{} 全天）", ev.id, ev.date)
+    } else if ev.start_time.is_empty() {
+        format!("{}（{}）", ev.id, ev.date)
+    } else {
+        format!("{}（{} {}）", ev.id, ev.date, ev.start_time)
+    }
+}
+
 fn find_event(
     store: &Store,
     title: &str,
@@ -524,6 +578,13 @@ fn find_event(
         .into_iter()
         .filter(|e| e.title == title && date.map(|d| e.date == d).unwrap_or(true))
         .collect();
+    if matches.len() > 1 {
+        let candidates = matches.iter().map(candidate_label).collect::<Vec<_>>().join("、");
+        return Err(format!(
+            "找到 {} 个标题为「{title}」的事件，请用 date= 或 id= 指定：{candidates}",
+            matches.len()
+        ));
+    }
     match matches.into_iter().next() {
         Some(ev) => Ok(ev),
         None => Err(match date {
@@ -558,6 +619,7 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
             };
             let saved = store.save_event(input)?;
             undo.created.push(saved.id.clone());
+            undo.steps.push(UndoStep::Create { id: saved.id.clone() });
             Ok(format!(
                 "已新建日程：{} {} {}",
                 saved.title,
@@ -567,7 +629,7 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
         }
         DslOp::Update(u) => {
             let existing = find_event(store, &u.title, u.date.as_deref(), u.id.as_deref())?;
-            undo.before.push(event_to_input(&existing));
+            let before = event_to_input(&existing);
             let mut input = event_to_input(&existing);
             if let Some(t) = &u.new_title {
                 input.title = t.clone();
@@ -612,6 +674,8 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
                 input.notes = n.clone();
             }
             let saved = store.save_event(input)?;
+            undo.before.push(before.clone());
+            undo.steps.push(UndoStep::Update { before });
             Ok(format!(
                 "已更新日程：{} {} {}",
                 saved.title,
@@ -620,8 +684,8 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
             ))
         }
         DslOp::Move(m) => {
-            let existing = find_event(store, &m.title, None, None)?;
-            undo.before.push(event_to_input(&existing));
+            let existing = find_event(store, &m.title, None, m.id.as_deref())?;
+            let before = event_to_input(&existing);
             let mut input = event_to_input(&existing);
             input.date = m.date.clone();
             if m.start.is_some() || m.end.is_some() {
@@ -642,6 +706,8 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
                 }
             }
             let saved = store.save_event(input)?;
+            undo.before.push(before.clone());
+            undo.steps.push(UndoStep::Update { before });
             Ok(format!(
                 "已移动日程：{} {} {}",
                 saved.title,
@@ -650,24 +716,71 @@ fn apply_op(store: &mut Store, op: &DslOp, undo: &mut UndoData) -> Result<String
             ))
         }
         DslOp::Delete(d) => {
-            let existing = find_event(store, &d.title, d.date.as_deref(), None)?;
-            undo.deleted.push(event_to_input(&existing));
+            let existing = find_event(store, &d.title, d.date.as_deref(), d.id.as_deref())?;
+            let before = event_to_input(&existing);
             store.delete_event(&existing.id)?;
+            undo.deleted.push(before.clone());
+            undo.steps.push(UndoStep::Delete { before });
             Ok(format!("已删除日程：{} {}", existing.title, existing.date))
         }
     }
 }
 
-/// 解析并逐条执行计划，返回（中文结果消息, 撤回数据）。
+/// 按已执行步骤逆序回滚，保证执行失败时数据与执行前一致。
+fn rollback_steps(store: &mut Store, steps: &[UndoStep]) {
+    for step in steps.iter().rev() {
+        match step {
+            UndoStep::Create { id } => {
+                if store.get_event(id).is_ok() {
+                    let _ = store.delete_event(id);
+                }
+            }
+            UndoStep::Update { before } | UndoStep::Delete { before } => {
+                let _ = store.restore_event(before.clone());
+            }
+        }
+    }
+}
+
+/// 解析并逐条执行计划，返回（中文结果消息, 撤回数据）；任一条失败会回滚本次全部改动。
 pub fn apply_plan(store: &mut Store, plan: &str) -> Result<(Vec<String>, UndoData), String> {
     let ops = parse_plan(plan)?;
     let mut messages = Vec::new();
     let mut undo = UndoData::default();
     for (i, op) in ops.iter().enumerate() {
-        let msg = apply_op(store, op, &mut undo).map_err(|e| format!("第 {} 条操作失败：{e}", i + 1))?;
-        messages.push(msg);
+        match apply_op(store, op, &mut undo) {
+            Ok(msg) => messages.push(msg),
+            Err(e) => {
+                rollback_steps(store, &undo.steps);
+                return Err(format!(
+                    "第 {} 条操作失败，已回滚本次全部改动：{e}",
+                    i + 1
+                ));
+            }
+        }
     }
     Ok((messages, undo))
+}
+
+/// 按撤回数据逆序撤回：Create 存在则删除，Update / Delete 用快照还原。返回撤回项数。
+pub fn undo_plan(store: &mut Store, undo: &UndoData) -> Result<usize, String> {
+    let steps = undo.effective_steps();
+    let mut count = 0usize;
+    for step in steps.iter().rev() {
+        match step {
+            UndoStep::Create { id } => {
+                if store.get_event(id).is_ok() {
+                    store.delete_event(id)?;
+                    count += 1;
+                }
+            }
+            UndoStep::Update { before } | UndoStep::Delete { before } => {
+                store.restore_event(before.clone())?;
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -900,5 +1013,227 @@ mod tests {
         s.ai.mode = "precise".into();
         let saved = store.update_settings(s).unwrap();
         assert_eq!(saved.ai.mode, "precise");
+    }
+
+    fn make_event(store: &mut Store, title: &str, date: &str, notes: &str) -> Event {
+        store
+            .save_event(EventInput {
+                id: None,
+                title: title.into(),
+                date: date.into(),
+                all_day: false,
+                start_time: "09:00".into(),
+                end_time: "10:00".into(),
+                notes: notes.into(),
+                color: "orange".into(),
+                remind: "none".into(),
+                repeat: "none".into(),
+                repeat_interval: None,
+                repeat_until: None,
+                repeat_count: None,
+                byday: Vec::new(),
+                category: String::new(),
+                reminders: Vec::new(),
+                exdates: Vec::new(),
+                rdates: Vec::new(),
+            })
+            .unwrap()
+    }
+
+    fn event_ids_and_titles(store: &Store) -> Vec<(String, String, String, String)> {
+        store
+            .list_events()
+            .into_iter()
+            .map(|e| (e.id, e.title, e.date, e.notes))
+            .collect()
+    }
+
+    #[test]
+    fn apply_plan_rolls_back_all_changes_on_failure() {
+        let (_dir, mut store) = new_store();
+        let existing = make_event(&mut store, "已有事件", "2027-01-02", "原备注");
+        let before = event_ids_and_titles(&store);
+
+        let err = apply_plan(
+            &mut store,
+            "create \"新事件\" date=2027-01-03 start=15:00 end=16:00\ndelete \"不存在\"",
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("第 2 条操作失败，已回滚本次全部改动："),
+            "err={err}"
+        );
+        assert_eq!(event_ids_and_titles(&store), before, "失败后数据应与执行前一致");
+        assert!(store.get_event(&existing.id).is_ok());
+
+        // 先 update 再失败，也要把 update 还原
+        let err = apply_plan(
+            &mut store,
+            "update \"已有事件\" notes=\"改过\" start=11:00\ndelete \"不存在\"",
+        )
+        .unwrap_err();
+        assert!(err.starts_with("第 2 条操作失败，已回滚本次全部改动："), "err={err}");
+        let ev = store.get_event(&existing.id).unwrap();
+        assert_eq!(ev.notes, "原备注");
+        assert_eq!(ev.start_time, "09:00");
+
+        // 先 delete 再失败，要恢复被删事件
+        let err = apply_plan(&mut store, "delete \"已有事件\"\ndelete \"不存在\"").unwrap_err();
+        assert!(err.starts_with("第 2 条操作失败，已回滚本次全部改动："), "err={err}");
+        assert_eq!(event_ids_and_titles(&store), before);
+    }
+
+    #[test]
+    fn apply_plan_records_ordered_steps() {
+        let (_dir, mut store) = new_store();
+        let (_, undo) = apply_plan(
+            &mut store,
+            "create \"开会\" date=2027-01-02 start=15:00 end=16:00\nupdate \"开会\" date=2027-01-02 title=\"项目开会\"\nmove \"项目开会\" date=2027-01-03\ndelete \"项目开会\" date=2027-01-03",
+        )
+        .unwrap();
+        assert_eq!(undo.steps.len(), 4);
+        match &undo.steps[0] {
+            UndoStep::Create { id } => assert!(!id.is_empty()),
+            _ => panic!("第 1 步应为 Create"),
+        }
+        match &undo.steps[1] {
+            UndoStep::Update { before } => {
+                assert_eq!(before.title, "开会");
+                assert_eq!(before.date, "2027-01-02");
+            }
+            _ => panic!("第 2 步应为 Update"),
+        }
+        match &undo.steps[2] {
+            UndoStep::Update { before } => {
+                assert_eq!(before.title, "项目开会");
+                assert_eq!(before.date, "2027-01-02");
+            }
+            _ => panic!("第 3 步应为 Update（move）"),
+        }
+        match &undo.steps[3] {
+            UndoStep::Delete { before } => {
+                assert_eq!(before.title, "项目开会");
+                assert_eq!(before.date, "2027-01-03");
+            }
+            _ => panic!("第 4 步应为 Delete"),
+        }
+        // 旧字段仍保留
+        assert_eq!(undo.created.len(), 1);
+        assert_eq!(undo.before.len(), 2);
+        assert_eq!(undo.deleted.len(), 1);
+        assert!(!undo.is_empty());
+        // 序列化 / 反序列化往返
+        let json = serde_json::to_string(&undo).unwrap();
+        let back: UndoData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.steps.len(), 4);
+        assert!(!back.is_empty());
+    }
+
+    #[test]
+    fn find_event_ambiguous_title_lists_candidates_and_accepts_date_or_id() {
+        let (_dir, mut store) = new_store();
+        let ev1 = make_event(&mut store, "开会", "2027-01-02", "");
+        let ev2 = make_event(&mut store, "开会", "2027-01-03", "");
+
+        let err = apply_plan(&mut store, "update \"开会\" notes=\"x\"").unwrap_err();
+        assert!(
+            err.contains("找到 2 个标题为「开会」的事件，请用 date= 或 id= 指定："),
+            "err={err}"
+        );
+        assert!(err.contains(&format!("{}（2027-01-02 09:00）", ev1.id)), "err={err}");
+        assert!(err.contains(&format!("{}（2027-01-03 09:00）", ev2.id)), "err={err}");
+
+        let err = apply_plan(&mut store, "delete \"开会\"").unwrap_err();
+        assert!(err.contains("找到 2 个标题为「开会」的事件"), "err={err}");
+
+        // 指定 date 后唯一，可正常执行
+        apply_plan(&mut store, "update \"开会\" date=2027-01-03 notes=\"第二天\"").unwrap();
+        assert_eq!(store.get_event(&ev2.id).unwrap().notes, "第二天");
+        assert_eq!(store.get_event(&ev1.id).unwrap().notes, "");
+        // 指定 id 也可执行
+        apply_plan(&mut store, &format!("delete \"开会\" id={}", ev1.id)).unwrap();
+        assert!(store.get_event(&ev1.id).is_err());
+    }
+
+    #[test]
+    fn undo_reverses_update_then_delete() {
+        let (_dir, mut store) = new_store();
+        let ev = make_event(&mut store, "顺序测试", "2027-01-02", "原备注");
+        let before = event_ids_and_titles(&store);
+        let (_, undo) = apply_plan(
+            &mut store,
+            "update \"顺序测试\" notes=\"改过\" start=11:00\ndelete \"顺序测试\"",
+        )
+        .unwrap();
+        assert!(store.list_events().is_empty());
+        let count = undo_plan(&mut store, &undo).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(event_ids_and_titles(&store), before);
+        let restored = store.get_event(&ev.id).unwrap();
+        assert_eq!(restored.notes, "原备注");
+        assert_eq!(restored.start_time, "09:00");
+    }
+
+    #[test]
+    fn undo_reverses_delete_then_create_same_title() {
+        let (_dir, mut store) = new_store();
+        let ev = make_event(&mut store, "同名测试", "2027-01-02", "原来");
+        let before = event_ids_and_titles(&store);
+        let (_, undo) = apply_plan(
+            &mut store,
+            "delete \"同名测试\"\ncreate \"同名测试\" date=2027-01-03 notes=\"新的\"",
+        )
+        .unwrap();
+        let after_apply = store.list_events();
+        assert_eq!(after_apply.len(), 1);
+        assert_eq!(after_apply[0].date, "2027-01-03");
+        assert_eq!(after_apply[0].notes, "新的");
+
+        let count = undo_plan(&mut store, &undo).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(event_ids_and_titles(&store), before);
+        let restored = store.get_event(&ev.id).unwrap();
+        assert_eq!(restored.date, "2027-01-02");
+        assert_eq!(restored.notes, "原来");
+    }
+
+    #[test]
+    fn legacy_undo_data_without_steps_can_still_be_undone() {
+        let (_dir, mut store) = new_store();
+        let ev = make_event(&mut store, "旧格式", "2027-01-02", "原");
+        let mut before_input = event_to_input(&ev);
+        before_input.notes = "改前".into();
+        // 旧记录格式：只有 created / before / deleted，没有 steps
+        let legacy = serde_json::json!({
+            "created": [],
+            "before": [before_input],
+            "deleted": [],
+        });
+        let undo: UndoData = serde_json::from_value(legacy).unwrap();
+        assert!(undo.steps.is_empty());
+        assert!(!undo.is_empty());
+
+        // 模拟事件已被改过，撤回旧格式快照后还原
+        let mut changed = event_to_input(&ev);
+        changed.notes = "改后".into();
+        store.save_event(changed).unwrap();
+        let count = undo_plan(&mut store, &undo).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(store.get_event(&ev.id).unwrap().notes, "改前");
+
+        // 旧格式的 created + deleted 也兼容
+        let created_ev = make_event(&mut store, "新建旧", "2027-01-05", "");
+        let deleted_ev = make_event(&mut store, "删除旧", "2027-01-06", "快照");
+        let deleted_snap = event_to_input(&deleted_ev);
+        store.delete_event(&deleted_ev.id).unwrap();
+        let legacy2 = serde_json::json!({
+            "created": [created_ev.id],
+            "deleted": [deleted_snap],
+        });
+        let undo2: UndoData = serde_json::from_value(legacy2).unwrap();
+        let count2 = undo_plan(&mut store, &undo2).unwrap();
+        assert_eq!(count2, 2);
+        assert!(store.get_event(&created_ev.id).is_err());
+        assert!(store.get_event(&deleted_ev.id).is_ok());
     }
 }

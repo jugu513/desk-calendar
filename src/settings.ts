@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, GITHUB_REPO, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
 import { applyAppTheme, colorVars, EVENT_COLORS } from "./theme";
 import type { Category, DataUsage, Settings } from "./types";
-import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, toast } from "./ui";
+import { $, AI_BASE_URL_ERROR, escapeHtml, formatBytes, iconSvg, modalConfirm, toast, validAiBaseUrl } from "./ui";
 import { windowReady } from "./win";
 
 type Tab = "general" | "appearance" | "categories" | "ai" | "data" | "about";
@@ -445,8 +445,16 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         const base_url = (body.querySelector("#ai-base") as HTMLInputElement)?.value.trim() || "";
         const model = (body.querySelector("#ai-model") as HTMLInputElement)?.value.trim() || "";
         const api_key = (body.querySelector("#ai-key") as HTMLInputElement)?.value.trim() || "";
-        if (base_url && !/^https?:\/\//.test(base_url)) {
-          toast("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+        if (base_url && !validAiBaseUrl(base_url)) {
+          toast(AI_BASE_URL_ERROR);
+          return;
+        }
+        if (Array.from(model).length > 60) {
+          toast("AI 智能增强模型名太长，最多 60 个字符");
+          return;
+        }
+        if (Array.from(api_key).length > 200) {
+          toast("AI 智能增强密钥太长");
           return;
         }
         void api

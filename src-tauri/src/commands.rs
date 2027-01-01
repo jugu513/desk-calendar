@@ -367,7 +367,8 @@ pub async fn parse_event_nl(state: State<'_, AppState>, text: String) -> Result<
         store.settings.ai.clone()
     };
     let system = crate::ai::event_system_prompt(chrono::Local::now());
-    let raw = tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, &system, &text))
+    let user = crate::ai::wrap_data(&text);
+    let raw = tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, &system, &user))
         .await
         .map_err(|e| format!("AI 调用失败: {e}"))??;
     crate::ai::parse_event_json(&raw)
@@ -378,22 +379,29 @@ const PLAN_WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周�
 fn build_plan_system_prompt(
     now: chrono::DateTime<chrono::Local>,
     categories: &[String],
-    events_summary: &str,
+    future_events: &str,
+    history_events: &str,
 ) -> String {
     use chrono::Datelike;
     let weekday = PLAN_WEEKDAYS[now.weekday().num_days_from_monday() as usize];
     let cats = if categories.is_empty() {
-        "（暂无分类）".to_string()
+        crate::ai::wrap_data("（暂无分类）")
     } else {
-        categories.join("、")
+        crate::ai::wrap_data(&categories.join("、"))
     };
-    let events = if events_summary.trim().is_empty() {
-        "（暂无事件）".to_string()
+    let future = if future_events.trim().is_empty() {
+        crate::ai::wrap_data("（暂无事件）")
     } else {
-        events_summary.to_string()
+        crate::ai::wrap_data(future_events)
+    };
+    let history = if history_events.trim().is_empty() {
+        crate::ai::wrap_data("（暂无历史事件）")
+    } else {
+        crate::ai::wrap_data(history_events)
     };
     format!(
         "你是桌面日程的 AI 智能增强日程规划助手。当前本地时间：{} {} {}。\n\
+{}\n\
 请把用户需求转成日程操作计划，只输出 DSL 操作，每行一个操作，不要解释，不要 Markdown 代码块。\n\
 DSL 语法：每行 `op 位置参数 \"带空格\" key=value key=\"值\"`，字符串用双引号，支持 \\\" \\\\ \\n \\t 转义，# 开头为注释。\n\
 日程 DSL 规格：\n\
@@ -401,16 +409,18 @@ DSL 语法：每行 `op 位置参数 \"带空格\" key=value key=\"值\"`，字�
    除标题和 date 外都可省略；省略时 all_day=false、start=09:00、end=start+60 分钟、remind=none、repeat=none；all_day=true 时清空时间；remind=0 表示事件开始时提醒。\n\
 2. update \"标题\" [date=YYYY-MM-DD] [title=\"新标题\"] [start=HH:MM] [end=HH:MM] [all_day=true|false] [remind=分钟数|none] [repeat=...] [category=\"分类\"] [notes=\"备注\"]\n\
    按标题匹配现有事件，date= 用于限定日期，id= 可直接指定事件；只改给出的字段。\n\
-3. move \"标题\" date=YYYY-MM-DD [start=HH:MM] [end=HH:MM]\n\
-   按标题匹配后改日期 / 时间。\n\
-4. delete \"标题\" [date=YYYY-MM-DD]\n\
-   按标题匹配后删除整条事件。\n\
-已有分类：{cats}\n\
-现有事件（最多 80 条，id / 标题 / 日期 / 时间 / 分类 / 重复）：\n{events}\n\
+3. move \"标题\" date=YYYY-MM-DD [start=HH:MM] [end=HH:MM] [id=事件id]\n\
+   按标题匹配后改日期 / 时间，同名多条时用 id= 指定。\n\
+4. delete \"标题\" [date=YYYY-MM-DD] [id=事件id]\n\
+   按标题匹配后删除整条事件，同名多条时用 date= 或 id= 指定。\n\
+已有分类：\n{cats}\n\
+未来事件（date >= 今天，最多 80 条，按日期升序；id / 标题 / 日期 / 时间 / 分类 / 重复）：\n{future}\n\
+最近历史事件（date < 今天，最多 20 条，按日期降序；id / 标题 / 日期 / 时间 / 分类 / 重复）：\n{history}\n\
 要求：只输出 DSL 操作，每行一个操作，不要输出解释、编号或 Markdown 代码块；日期用 YYYY-MM-DD，时间用 24 小时制 HH:MM。",
         now.format("%Y-%m-%d"),
         weekday,
         now.format("%H:%M"),
+        crate::ai::DATA_NOTICE,
     )
 }
 
@@ -427,28 +437,48 @@ pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -
         let store = lock_store(&state)?;
         let ai = store.settings.ai.clone();
         let categories: Vec<String> = store.settings.categories.iter().map(|c| c.name.clone()).collect();
-        let events: Vec<String> = store
-            .list_events()
-            .into_iter()
+        let now = chrono::Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let all_events = store.list_events();
+        let format_event = |ev: &Event| {
+            let time = if ev.all_day {
+                "全天".to_string()
+            } else {
+                format!("{}-{}", ev.start_time, ev.end_time)
+            };
+            let category = if ev.category.trim().is_empty() {
+                "未分类"
+            } else {
+                ev.category.trim()
+            };
+            format!(
+                "- id={} | {} | {} {} | 分类={} | 重复={}",
+                ev.id, ev.title, ev.date, time, category, ev.repeat
+            )
+        };
+        let future_lines: Vec<String> = all_events
+            .iter()
+            .filter(|ev| ev.date.as_str() >= today.as_str())
             .take(80)
-            .map(|ev| {
-                let time = if ev.all_day {
-                    "全天".to_string()
-                } else {
-                    format!("{}-{}", ev.start_time, ev.end_time)
-                };
-                let category = if ev.category.trim().is_empty() {
-                    "未分类"
-                } else {
-                    ev.category.trim()
-                };
-                format!(
-                    "- id={} | {} | {} {} | 分类={} | 重复={}",
-                    ev.id, ev.title, ev.date, time, category, ev.repeat
-                )
-            })
+            .map(format_event)
             .collect();
-        let system = build_plan_system_prompt(chrono::Local::now(), &categories, &events.join("\n"));
+        let mut history_events: Vec<&Event> = all_events
+            .iter()
+            .filter(|ev| ev.date.as_str() < today.as_str())
+            .collect();
+        history_events.sort_by(|a, b| {
+            b.date
+                .cmp(&a.date)
+                .then_with(|| b.start_time.cmp(&a.start_time))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        let history_lines: Vec<String> = history_events.into_iter().take(20).map(format_event).collect();
+        let system = build_plan_system_prompt(
+            now,
+            &categories,
+            &future_lines.join("\n"),
+            &history_lines.join("\n"),
+        );
         (ai, system)
     };
     let plan = tauri::async_runtime::spawn_blocking(move || -> Result<AiPlan, String> {
@@ -459,13 +489,16 @@ pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -
             ("move", "移动日期/时间"),
             ("delete", "删除事件"),
         ];
-        let question = format!("用户需求：{instruction}\n请判断这条需求属于哪一类日程操作。");
-        let (choice, _) = crate::ai::run_choose(&ai, &question, &options)?;
+        let instruction_data = crate::ai::wrap_data(&instruction);
+        let question = format!(
+            "用户需求：\n{instruction_data}\n请判断这条需求属于哪一类日程操作。"
+        );
+        let (choice, attempts) = crate::ai::run_choose(&ai, &question, &options)?;
         let system = format!(
             "{system}\n本次只允许使用 {choice} 操作：计划里只能出现 {choice} 开头的操作，不要使用其他操作。"
         );
         let allowed_op = choice.clone();
-        let mut plan = crate::ai::run_plan_checked(&ai, &system, &instruction, |p| {
+        let mut plan = crate::ai::run_plan_checked(&ai, &system, &instruction_data, |p| {
             let ops = crate::dsl::parse_plan(p)?;
             for op in &ops {
                 let ok = match (allowed_op.as_str(), op) {
@@ -482,6 +515,7 @@ pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -
             Ok(())
         })?;
         plan.choice = choice;
+        plan.rounds += attempts;
         Ok(plan)
     })
     .await
@@ -502,7 +536,31 @@ pub fn ai_apply_calendar(
     let instruction_short: String = instruction.trim().chars().take(500).collect();
     let (messages, history_id) = {
         let mut store = lock_store(&state)?;
-        let (messages, undo) = crate::dsl::apply_plan(&mut store, &plan.plan)?;
+        let (messages, undo) = match crate::dsl::apply_plan(&mut store, &plan.plan) {
+            Ok(v) => v,
+            Err(e) => {
+                let now = chrono::Local::now();
+                let id = format!("h-{}", now.timestamp_millis());
+                let entry = AiHistoryEntry {
+                    id: id.clone(),
+                    at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    instruction: instruction_short,
+                    mode: plan.mode.clone(),
+                    plan: plan.plan.clone(),
+                    review: plan.review.clone(),
+                    authorized: plan.authorized,
+                    rounds: plan.rounds,
+                    choice: plan.choice.clone(),
+                    messages: vec![e.clone()],
+                    undoable: false,
+                    undone: false,
+                    undo_note: "执行失败，已自动回滚".into(),
+                    undo_data: serde_json::to_string(&crate::dsl::UndoData::default()).unwrap_or_default(),
+                };
+                store.add_ai_history(entry)?;
+                return Err(e);
+            }
+        };
         let undo_data = serde_json::to_string(&undo).map_err(|e| format!("保存撤回数据失败: {e}"))?;
         let now = chrono::Local::now();
         let id = format!("h-{}", now.timestamp_millis());
@@ -545,31 +603,14 @@ pub fn ai_history_undo(app: AppHandle, state: State<'_, AppState>, id: String) -
             .find(|e| e.id == id)
             .ok_or_else(|| "找不到这条操作记录".to_string())?;
         if entry.undone {
-            return Ok("这条记录已经撤回过了".into());
+            return Err("这条记录已经撤回过了".into());
         }
         if !entry.undoable {
             return Err("这条记录不支持撤回".into());
         }
         let undo: crate::dsl::UndoData =
             serde_json::from_str(&entry.undo_data).map_err(|_| "这条记录的撤回数据已损坏".to_string())?;
-        let created_ids: std::collections::BTreeSet<String> = undo.created.iter().cloned().collect();
-        let mut count = 0usize;
-        for created_id in &undo.created {
-            if store.get_event(created_id).is_ok() {
-                store.delete_event(created_id)?;
-                count += 1;
-            }
-        }
-        // 修改 / 删除前的快照按倒序还原（同一事件多次修改时，最后还原到最早的快照）
-        for snap in undo.before.iter().rev().chain(undo.deleted.iter().rev()) {
-            if let Some(sid) = snap.id.as_deref() {
-                if created_ids.contains(sid) {
-                    continue;
-                }
-            }
-            store.restore_event(snap.clone())?;
-            count += 1;
-        }
+        let count = crate::dsl::undo_plan(&mut store, &undo)?;
         let msg = format!("已撤回 {count} 项操作");
         store.mark_ai_history_undone(&id, &msg)?;
         msg

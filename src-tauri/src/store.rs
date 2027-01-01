@@ -345,7 +345,7 @@ impl Store {
         }
         for i in 2..2000 {
             let cand = format!("{base}-{i}");
-            if !self.events_file.events.iter().all(|e| e.id != cand) {
+            if self.events_file.events.iter().all(|e| e.id != cand) {
                 return cand;
             }
         }
@@ -663,6 +663,18 @@ impl Store {
         hits
     }
 
+    /// AI 接口地址安全校验：空或 https://；本机调试允许 http://localhost / http://127.0.0.1（可带端口和路径）。
+    pub fn valid_ai_base_url(url: &str) -> bool {
+        if url.is_empty() || url.starts_with("https://") {
+            return true;
+        }
+        if let Some(rest) = url.strip_prefix("http://") {
+            let host = rest.split(['/', ':']).next().unwrap_or("");
+            return host == "localhost" || host == "127.0.0.1";
+        }
+        false
+    }
+
     pub fn update_settings(&mut self, mut s: Settings) -> Result<Settings, String> {
         s.last_backup = self.settings.last_backup.clone();
         s.data_dir = self.settings.data_dir.clone();
@@ -696,10 +708,11 @@ impl Store {
         }
         s.categories = cats;
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
-        if !s.ai.base_url.is_empty()
-            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
-        {
-            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
+        if !s.ai.base_url.is_empty() && !Self::valid_ai_base_url(&s.ai.base_url) {
+            return Err(
+                "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）"
+                    .into(),
+            );
         }
         if s.ai.base_url.chars().count() > 300 {
             return Err("AI 智能增强接口地址太长".into());
@@ -1389,8 +1402,43 @@ mod tests {
         // 校验
         let mut bad = Settings { ai: AiSettings { base_url: "ftp://x".into(), ..Default::default() }, ..Default::default() };
         assert!(store.update_settings(bad.clone()).is_err());
+        let err = store
+            .update_settings(Settings {
+                ai: AiSettings { base_url: "http://example.com/v1".into(), ..Default::default() },
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.contains("为了安全，AI 智能增强接口地址请使用 https://"), "err={err}");
+        // 本机调试允许 http://localhost 和 http://127.0.0.1（可带端口 / 路径）
+        for ok_url in [
+            "http://localhost",
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:11434/v1",
+            "https://example.com/v1",
+            "",
+        ] {
+            assert!(Store::valid_ai_base_url(ok_url), "url={ok_url}");
+            let saved = store
+                .update_settings(Settings {
+                    ai: AiSettings { base_url: ok_url.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(saved.ai.base_url, ok_url.trim_end_matches('/'));
+        }
+        for bad_url in ["http://example.com", "http://localhost.evil.com/v1", "http://127.0.0.1.evil.com", "ftp://x"] {
+            assert!(!Store::valid_ai_base_url(bad_url), "url={bad_url}");
+        }
         bad.ai = AiSettings { base_url: "https://ok".into(), model: "m".repeat(61), ..Default::default() };
         assert!(store.update_settings(bad).is_err());
+        let err = store
+            .update_settings(Settings {
+                ai: AiSettings { base_url: "https://ok".into(), api_key: "k".repeat(201), ..Default::default() },
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.contains("密钥太长"), "err={err}");
+        store.update_settings(Settings { ai: saved.ai.clone(), ..Default::default() }).unwrap();
         let mut too_many = Settings::default();
         too_many.categories = (0..13).map(|i| Category { name: format!("分类{i}"), color: "blue".into() }).collect();
         assert!(store.update_settings(too_many).is_err());

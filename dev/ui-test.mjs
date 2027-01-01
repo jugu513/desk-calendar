@@ -175,6 +175,12 @@ try {
   // AI 智能增强：严格选型 → 生成计划 → 复核授权 → 确认执行 → 操作记录 → 撤回
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
+  check((await page.locator(".ai-modal").getAttribute("role")) === "dialog" && (await page.locator(".ai-modal").getAttribute("aria-modal")) === "true", "AI 智能增强弹窗带 dialog / aria-modal 属性");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+  check((await page.locator(".ai-modal").count()) === 0, "AI 智能增强弹窗按 Escape 关闭");
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()).includes("AI 智能增强"), "AI 智能增强弹窗标题");
   check((await page.locator(".ai-modal").textContent()).includes("标准"), "AI 智能增强弹窗显示当前模式");
   await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
@@ -185,12 +191,17 @@ try {
   check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "AI 智能增强计划包含标题 / 日期 / 时间");
   check(planText.includes("remind=15"), "AI 智能增强计划包含提醒");
   const choiceText = await page.locator(".ai-choice").textContent();
-  check(choiceText.includes("AI 判定：新建事件") && /共 \d+ 轮/.test(choiceText), "AI 智能增强显示判定与轮数");
+  check(choiceText.includes("AI 判定：新建事件") && choiceText.includes("共 3 轮"), "AI 智能增强显示判定与含选择尝试的总轮数");
   const reviewText = await page.locator(".ai-review").textContent();
   check(reviewText.includes("已授权") || reviewText.includes("待确认"), "AI 智能增强显示复核结果");
   await page.click(".ai-confirm");
+  await page.waitForTimeout(500);
+  check(await page.locator(".ai-modal").isVisible(), "AI 智能增强执行成功后对话框保持打开");
+  check((await page.locator(".ai-history-item").first().textContent()).includes("开会"), "执行成功后最新操作记录出现在对话框中");
+  check(((await page.locator(".ai-history-item").first().getAttribute("class")) || "").includes("highlight"), "执行成功后最新操作记录高亮");
+  await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(200);
   const aiEvent = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "开会"));
   check(!!aiEvent && aiEvent.date === localDate(1) && aiEvent.start_time === "15:00" && aiEvent.end_time === "16:00", "AI 智能增强确认执行写入事件");
   check(!!aiEvent && Array.isArray(aiEvent.reminders) && aiEvent.reminders.includes(15), "AI 智能增强确认执行保存提醒");
@@ -227,8 +238,11 @@ try {
   check(movePlan.includes("move"), "AI 智能增强移动类需求生成 move 计划");
   check((await page.locator(".ai-choice").textContent()).includes("AI 判定：移动日期/时间"), "AI 智能增强移动类需求严格选型");
   await page.click(".ai-confirm");
+  await page.waitForTimeout(500);
+  check(await page.locator(".ai-modal").isVisible(), "AI 智能增强移动执行成功后对话框保持打开");
+  await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(200);
   const movedEv = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "项目评审"));
   check(!!movedEv && movedEv.date === localDate(2) && movedEv.start_time === "16:00", "AI 智能增强移动事件生效");
   await page.click('[data-act="ai-new"]');
@@ -240,6 +254,169 @@ try {
   check(!!restoredEv && restoredEv.date === localDate(1) && restoredEv.start_time === "14:00", "撤回后还原移动前的事件");
   await page.click('.ai-modal [data-v="cancel"]');
   await page.waitForSelector(".ai-modal", { state: "detached" });
+
+  // AI 智能增强关键路径：失败回滚、失败留痕、撤回顺序、重复撤回报错、保存设置校验
+  const failResult = await page.evaluate(async () => {
+    const invoke = window.__deskMockInvoke;
+    if (typeof invoke !== "function") return { ok: false, err: "mockInvoke hook missing" };
+    const state = () => JSON.parse(localStorage.getItem("deskcalendar-mock-v1"));
+    await invoke("save_event", {
+      input: {
+        title: "回滚测试",
+        date: "2027-02-01",
+        all_day: false,
+        start_time: "09:00",
+        end_time: "10:00",
+        notes: "原",
+        color: "orange",
+        remind: "none",
+        repeat: "none",
+        repeat_interval: 1,
+        repeat_until: null,
+        repeat_count: null,
+        byday: [],
+        category: "",
+        reminders: [],
+        exdates: [],
+        rdates: [],
+      },
+    });
+    const beforeEvents = JSON.stringify(state().events);
+    let failMsg = "";
+    try {
+      await invoke("ai_apply_calendar", {
+        instruction: "失败回滚测试",
+        plan: {
+          mode: "standard",
+          plan: 'create "回滚新事件" date=2027-02-02\nupdate "不存在" notes="x"',
+          review: "",
+          authorized: true,
+          rounds: 2,
+          choice: "create",
+        },
+      });
+    } catch (e) {
+      failMsg = String(e && e.message ? e.message : e);
+    }
+    const st = state();
+    const rec = st.aiHistory[0];
+    return {
+      failMsg,
+      rollbackOk: JSON.stringify(st.events) === beforeEvents && !st.events.some((e) => e.title === "回滚新事件"),
+      recordOk:
+        !!rec &&
+        rec.undoable === false &&
+        rec.undone === false &&
+        rec.undo_note === "执行失败，已自动回滚" &&
+        rec.messages[0].includes("第 2 条操作失败，已回滚本次全部改动") &&
+        rec.instruction === "失败回滚测试" &&
+        rec.choice === "create",
+    };
+  });
+  check(failResult.rollbackOk, "mock 计划执行失败后回滚本次全部改动");
+  check((failResult.failMsg || "").includes("第 2 条操作失败，已回滚本次全部改动"), "mock 失败返回回滚错误信息");
+  check(failResult.recordOk, "mock 执行失败也写入不可撤回的失败记录");
+
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.waitForSelector(".ai-history-item");
+  const failHist = page.locator(".ai-history-item").first();
+  check((await failHist.textContent()).includes("执行失败，已自动回滚"), "操作记录显示失败回滚说明");
+  check((await failHist.locator(".ai-history-badge").textContent()).trim() === "不可撤回", "失败记录显示为不可撤回");
+  check((await failHist.locator(".ai-undo").count()) === 0, "失败记录不显示撤回按钮");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+
+  const undoResult = await page.evaluate(async () => {
+    const invoke = window.__deskMockInvoke;
+    const state = () => JSON.parse(localStorage.getItem("deskcalendar-mock-v1"));
+    const mk = (title, date, notes) =>
+      invoke("save_event", {
+        input: {
+          title,
+          date,
+          all_day: false,
+          start_time: "09:00",
+          end_time: "10:00",
+          notes,
+          color: "orange",
+          remind: "none",
+          repeat: "none",
+          repeat_interval: 1,
+          repeat_until: null,
+          repeat_count: null,
+          byday: [],
+          category: "",
+          reminders: [],
+          exdates: [],
+          rdates: [],
+        },
+      });
+    const plan = { mode: "standard", review: "", authorized: true, rounds: 3, choice: "update" };
+    // 先 update 再 delete，撤回后恢复执行前
+    const ev1 = await mk("顺序测试", "2027-02-03", "原备注");
+    const res1 = await invoke("ai_apply_calendar", {
+      instruction: "顺序测试",
+      plan: { ...plan, plan: 'update "顺序测试" notes="改过"\ndelete "顺序测试"' },
+    });
+    const afterApply1 = state().events.find((e) => e.id === ev1.id);
+    const undoMsg1 = await invoke("ai_history_undo", { id: res1.history_id });
+    const restored1 = state().events.find((e) => e.id === ev1.id);
+    // 重复撤回返回错误
+    let dupMsg = "";
+    try {
+      await invoke("ai_history_undo", { id: res1.history_id });
+    } catch (e) {
+      dupMsg = String(e && e.message ? e.message : e);
+    }
+    // 先 delete 再 create 同名，撤回后恢复原事件并移除新事件
+    const ev2 = await mk("同名测试", "2027-02-04", "原来");
+    const res2 = await invoke("ai_apply_calendar", {
+      instruction: "同名测试",
+      plan: { ...plan, plan: 'delete "同名测试"\ncreate "同名测试" date=2027-02-05 notes="新的"' },
+    });
+    const undoMsg2 = await invoke("ai_history_undo", { id: res2.history_id });
+    const sameName = state().events.filter((e) => e.title === "同名测试");
+    // 保存设置校验
+    let baseErr = "";
+    const cur = state().settings;
+    try {
+      await invoke("save_settings", { settings: { ...cur, ai: { ...cur.ai, base_url: "http://example.com/v1" } } });
+    } catch (e) {
+      baseErr = String(e && e.message ? e.message : e);
+    }
+    let localOk = false;
+    try {
+      const saved = await invoke("save_settings", {
+        settings: { ...cur, ai: { ...cur.ai, base_url: "http://localhost:8080/v1" } },
+      });
+      localOk = saved.ai.base_url === "http://localhost:8080/v1";
+    } catch {
+      localOk = false;
+    }
+    await invoke("save_settings", {
+      settings: { ...cur, ai: { ...cur.ai, base_url: "", model: "", api_key: "", mode: "standard" } },
+    });
+    return {
+      applyRemoved: !afterApply1,
+      undoMsg1,
+      restored1: !!restored1 && restored1.notes === "原备注",
+      dupMsg,
+      undoMsg2,
+      restored2:
+        sameName.length === 1 &&
+        sameName[0].id === ev2.id &&
+        sameName[0].date === "2027-02-04" &&
+        sameName[0].notes === "原来",
+      baseErr,
+      localOk,
+    };
+  });
+  check(undoResult.applyRemoved && undoResult.undoMsg1.includes("已撤回 2 项操作") && undoResult.restored1, "撤回按逆序还原先 update 再 delete 的事件");
+  check(undoResult.undoMsg2.includes("已撤回 2 项操作") && undoResult.restored2, "撤回按逆序还原先 delete 再 create 同名的事件");
+  check(undoResult.dupMsg === "这条记录已经撤回过了", "重复撤回返回明确错误提示");
+  check(undoResult.baseErr.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 保存设置拒绝 http://example.com");
+  check(undoResult.localOk, "mock 保存设置允许 http://localhost");
 
   // 5. 挂件窗口
   const wctx = await browser.newContext({ viewport: { width: 340, height: 440 } });
@@ -351,6 +528,19 @@ try {
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(300);
   check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "standard", "AI 智能增强切回标准模式");
+
+  await settings.fill("#ai-base", "http://example.com/v1");
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(250);
+  check((await settings.locator("#app-toast").textContent()).includes("为了安全，AI 智能增强接口地址请使用 https://"), "设置页拒绝 http://example.com 接口地址");
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "", "非法接口地址不会保存");
+  await settings.fill("#ai-base", "http://localhost:8080/v1");
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(250);
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "http://localhost:8080/v1", "设置页允许 http://localhost 接口地址");
+  await settings.fill("#ai-base", "");
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(250);
 
   await settings.click('.tab[data-tab="data"]');
   await settings.waitForSelector(".stat-grid");

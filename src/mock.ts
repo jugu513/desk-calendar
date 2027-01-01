@@ -1,6 +1,6 @@
 import type * as T from "./types";
 import { addDaysStr, localDateStr, occurrenceFromEvent, occurrencesForRange } from "./recurrence";
-import { legacyRemindFromOffsets, remindOffsetFromLegacy } from "./ui";
+import { AI_BASE_URL_ERROR, legacyRemindFromOffsets, remindOffsetFromLegacy, validAiBaseUrl } from "./ui";
 
 const KEY = "deskcalendar-mock-v1";
 const ACTION_KEY = "deskcalendar-mock-action";
@@ -12,10 +12,16 @@ interface MockState {
   aiHistory: T.AiHistoryEntry[];
 }
 
+type MockUndoStep =
+  | { kind: "create"; id: string }
+  | { kind: "update"; before: T.EventItem }
+  | { kind: "delete"; before: T.EventItem };
+
 interface MockUndoData {
   created: string[];
   before: T.EventItem[];
   deleted: T.EventItem[];
+  steps?: MockUndoStep[];
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -597,6 +603,12 @@ function parseMockPlan(plan: string): MockDslOp[] {
   return ops;
 }
 
+function mockCandidateLabel(ev: T.EventItem): string {
+  if (ev.all_day) return `${ev.id}（${ev.date} 全天）`;
+  if (!ev.start_time) return `${ev.id}（${ev.date}）`;
+  return `${ev.id}（${ev.date} ${ev.start_time}）`;
+}
+
 function mockFindEvent(s: MockState, title: string, date?: string, id?: string): T.EventItem {
   if (id) {
     const ev = s.events.find((e) => e.id === id);
@@ -606,6 +618,10 @@ function mockFindEvent(s: MockState, title: string, date?: string, id?: string):
   const matches = sortedEvents(s.events).filter((e) => e.title === title && (!date || e.date === date));
   if (!matches.length) {
     throw new Error(date ? `找不到标题为「${title}」（${date}）的事件` : `找不到标题为「${title}」的事件`);
+  }
+  if (matches.length > 1) {
+    const candidates = matches.map(mockCandidateLabel).join("、");
+    throw new Error(`找到 ${matches.length} 个标题为「${title}」的事件，请用 date= 或 id= 指定：${candidates}`);
   }
   return matches[0];
 }
@@ -637,146 +653,162 @@ function mockParseRepeatArg(v: string, lineNo: number): string {
 
 function applyMockPlan(s: MockState, plan: string, undo: MockUndoData): string[] {
   const ops = parseMockPlan(plan);
+  if (!Array.isArray(undo.steps)) undo.steps = [];
+  const backupEvents = s.events.map((e) => ({ ...e }));
   const messages: string[] = [];
-  for (const op of ops) {
-    const kv = op.kv;
-    const now = nowIso();
-    if (op.op === "create") {
-      const title = String(op.pos[0] || "").trim();
-      if (!title) throw new Error(`第 ${op.lineNo} 行：create 需要一个标题`);
-      const date = String(kv.date || "").trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：create 缺少 date 参数`);
-      let allDay = false;
-      if (kv.all_day !== undefined) {
-        if (kv.all_day === "true") allDay = true;
-        else if (kv.all_day === "false") allDay = false;
-        else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
-      }
-      let start = "";
-      let end = "";
-      if (!allDay) {
-        start = kv.start !== undefined ? mockParseTimeArg(kv.start, "start", op.lineNo) : "09:00";
-        if (kv.end !== undefined) end = mockParseTimeArg(kv.end, "end", op.lineNo);
-        else end = addHour(start);
-        if (end === start) end = addHour(start);
-      }
-      let reminders: number[] = [];
-      if (kv.remind !== undefined) {
-        const n = mockParseRemindArg(kv.remind, op.lineNo);
-        if (n != null) reminders = [n];
-      }
-      const repeat = kv.repeat !== undefined ? mockParseRepeatArg(kv.repeat, op.lineNo) : "none";
-      const ev: T.EventItem = {
-        id: `ev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        title,
-        date,
-        all_day: allDay,
-        start_time: start,
-        end_time: end,
-        notes: String(kv.notes || "").trimEnd(),
-        color: "orange",
-        remind: legacyRemindFromOffsets(reminders),
-        repeat,
-        repeat_interval: 1,
-        repeat_until: null,
-        repeat_count: null,
-        byday: [],
-        category: cleanCategory(kv.category || ""),
-        reminders,
-        exdates: [],
-        rdates: [],
-        reminded_keys: [],
-        created_at: now,
-        updated_at: now,
-      };
-      s.events.push(ev);
-      undo.created.push(ev.id);
-      messages.push(`已新建日程：${ev.title} ${ev.date} ${mockTimeLabel(ev)}`);
-      continue;
-    }
-    if (op.op === "update") {
-      const matchTitle = String(op.pos[0] || "").trim();
-      const existing = mockFindEvent(s, matchTitle, kv.date, kv.id);
-      undo.before.push({ ...existing });
-      const next: T.EventItem = { ...existing };
-      if (kv.title !== undefined) {
-        const t = kv.title.trim();
-        if (!t) throw new Error(`第 ${op.lineNo} 行：标题不能为空`);
-        next.title = t;
-      }
-      if (kv.all_day !== undefined) {
-        if (kv.all_day === "true") next.all_day = true;
-        else if (kv.all_day === "false") {
-          next.all_day = false;
-          if (!next.start_time) {
-            next.start_time = "09:00";
-            next.end_time = "10:00";
-          }
-        } else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
-      }
-      if (kv.start !== undefined) next.start_time = mockParseTimeArg(kv.start, "start", op.lineNo);
-      if (kv.end !== undefined) next.end_time = mockParseTimeArg(kv.end, "end", op.lineNo);
-      if (kv.remind !== undefined) {
-        const n = mockParseRemindArg(kv.remind, op.lineNo);
-        next.reminders = n == null ? [] : [n];
-        next.remind = legacyRemindFromOffsets(next.reminders);
-      }
-      if (kv.repeat !== undefined) {
-        next.repeat = mockParseRepeatArg(kv.repeat, op.lineNo);
-        if (next.repeat === "none") {
-          next.repeat_interval = 1;
-          next.repeat_until = null;
-          next.repeat_count = null;
-          next.byday = [];
-          next.exdates = [];
+  for (let idx = 0; idx < ops.length; idx++) {
+    const op = ops[idx];
+    try {
+      const kv = op.kv;
+      const now = nowIso();
+      if (op.op === "create") {
+        const title = String(op.pos[0] || "").trim();
+        if (!title) throw new Error(`第 ${op.lineNo} 行：create 需要一个标题`);
+        const date = String(kv.date || "").trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：create 缺少 date 参数`);
+        let allDay = false;
+        if (kv.all_day !== undefined) {
+          if (kv.all_day === "true") allDay = true;
+          else if (kv.all_day === "false") allDay = false;
+          else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
         }
+        let start = "";
+        let end = "";
+        if (!allDay) {
+          start = kv.start !== undefined ? mockParseTimeArg(kv.start, "start", op.lineNo) : "09:00";
+          if (kv.end !== undefined) end = mockParseTimeArg(kv.end, "end", op.lineNo);
+          else end = addHour(start);
+          if (end === start) end = addHour(start);
+        }
+        let reminders: number[] = [];
+        if (kv.remind !== undefined) {
+          const n = mockParseRemindArg(kv.remind, op.lineNo);
+          if (n != null) reminders = [n];
+        }
+        const repeat = kv.repeat !== undefined ? mockParseRepeatArg(kv.repeat, op.lineNo) : "none";
+        const ev: T.EventItem = {
+          id: `ev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          title,
+          date,
+          all_day: allDay,
+          start_time: start,
+          end_time: end,
+          notes: String(kv.notes || "").trimEnd(),
+          color: "orange",
+          remind: legacyRemindFromOffsets(reminders),
+          repeat,
+          repeat_interval: 1,
+          repeat_until: null,
+          repeat_count: null,
+          byday: [],
+          category: cleanCategory(kv.category || ""),
+          reminders,
+          exdates: [],
+          rdates: [],
+          reminded_keys: [],
+          created_at: now,
+          updated_at: now,
+        };
+        s.events.push(ev);
+        undo.created.push(ev.id);
+        undo.steps!.push({ kind: "create", id: ev.id });
+        messages.push(`已新建日程：${ev.title} ${ev.date} ${mockTimeLabel(ev)}`);
+        continue;
       }
-      if (kv.category !== undefined) next.category = cleanCategory(kv.category);
-      if (kv.notes !== undefined) next.notes = String(kv.notes).trimEnd();
-      if (next.all_day) {
-        next.start_time = "";
-        next.end_time = "";
-      } else {
-        if (!next.start_time) next.start_time = "09:00";
-        if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
-      }
-      next.updated_at = now;
-      if (scheduleChanged(existing, next)) next.reminded_keys = [];
-      s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
-      messages.push(`已更新日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
-      continue;
-    }
-    if (op.op === "move") {
-      const matchTitle = String(op.pos[0] || "").trim();
-      const date = String(kv.date || "").trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：move 缺少 date 参数`);
-      const existing = mockFindEvent(s, matchTitle);
-      undo.before.push({ ...existing });
-      const next: T.EventItem = { ...existing, date };
-      if (kv.start !== undefined || kv.end !== undefined) {
-        if (next.all_day) {
-          next.all_day = false;
-          if (!next.start_time) next.start_time = "09:00";
-          if (!next.end_time) next.end_time = "10:00";
+      if (op.op === "update") {
+        const matchTitle = String(op.pos[0] || "").trim();
+        const existing = mockFindEvent(s, matchTitle, kv.date, kv.id);
+        const before = { ...existing };
+        const next: T.EventItem = { ...existing };
+        if (kv.title !== undefined) {
+          const t = kv.title.trim();
+          if (!t) throw new Error(`第 ${op.lineNo} 行：标题不能为空`);
+          next.title = t;
+        }
+        if (kv.all_day !== undefined) {
+          if (kv.all_day === "true") next.all_day = true;
+          else if (kv.all_day === "false") {
+            next.all_day = false;
+            if (!next.start_time) {
+              next.start_time = "09:00";
+              next.end_time = "10:00";
+            }
+          } else throw new Error(`第 ${op.lineNo} 行：all_day 只能是 true 或 false`);
         }
         if (kv.start !== undefined) next.start_time = mockParseTimeArg(kv.start, "start", op.lineNo);
         if (kv.end !== undefined) next.end_time = mockParseTimeArg(kv.end, "end", op.lineNo);
+        if (kv.remind !== undefined) {
+          const n = mockParseRemindArg(kv.remind, op.lineNo);
+          next.reminders = n == null ? [] : [n];
+          next.remind = legacyRemindFromOffsets(next.reminders);
+        }
+        if (kv.repeat !== undefined) {
+          next.repeat = mockParseRepeatArg(kv.repeat, op.lineNo);
+          if (next.repeat === "none") {
+            next.repeat_interval = 1;
+            next.repeat_until = null;
+            next.repeat_count = null;
+            next.byday = [];
+            next.exdates = [];
+          }
+        }
+        if (kv.category !== undefined) next.category = cleanCategory(kv.category);
+        if (kv.notes !== undefined) next.notes = String(kv.notes).trimEnd();
+        if (next.all_day) {
+          next.start_time = "";
+          next.end_time = "";
+        } else {
+          if (!next.start_time) next.start_time = "09:00";
+          if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
+        }
+        next.updated_at = now;
+        if (scheduleChanged(existing, next)) next.reminded_keys = [];
+        s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
+        undo.before.push(before);
+        undo.steps!.push({ kind: "update", before });
+        messages.push(`已更新日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
+        continue;
       }
-      if (!next.all_day) {
-        if (!next.start_time) next.start_time = "09:00";
-        if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
+      if (op.op === "move") {
+        const matchTitle = String(op.pos[0] || "").trim();
+        const date = String(kv.date || "").trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：move 缺少 date 参数`);
+        const existing = mockFindEvent(s, matchTitle, undefined, kv.id);
+        const before = { ...existing };
+        const next: T.EventItem = { ...existing, date };
+        if (kv.start !== undefined || kv.end !== undefined) {
+          if (next.all_day) {
+            next.all_day = false;
+            if (!next.start_time) next.start_time = "09:00";
+            if (!next.end_time) next.end_time = "10:00";
+          }
+          if (kv.start !== undefined) next.start_time = mockParseTimeArg(kv.start, "start", op.lineNo);
+          if (kv.end !== undefined) next.end_time = mockParseTimeArg(kv.end, "end", op.lineNo);
+        }
+        if (!next.all_day) {
+          if (!next.start_time) next.start_time = "09:00";
+          if (!next.end_time || next.end_time === next.start_time) next.end_time = addHour(next.start_time);
+        }
+        next.updated_at = now;
+        if (scheduleChanged(existing, next)) next.reminded_keys = [];
+        s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
+        undo.before.push(before);
+        undo.steps!.push({ kind: "update", before });
+        messages.push(`已移动日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
+        continue;
       }
-      next.updated_at = now;
-      if (scheduleChanged(existing, next)) next.reminded_keys = [];
-      s.events[s.events.findIndex((e) => e.id === existing.id)] = next;
-      messages.push(`已移动日程：${next.title} ${next.date} ${mockTimeLabel(next)}`);
-      continue;
+      const matchTitle = String(op.pos[0] || "").trim();
+      const existing = mockFindEvent(s, matchTitle, kv.date, kv.id);
+      const before = { ...existing };
+      s.events = s.events.filter((e) => e.id !== existing.id);
+      undo.deleted.push(before);
+      undo.steps!.push({ kind: "delete", before });
+      messages.push(`已删除日程：${existing.title} ${existing.date}`);
+    } catch (e) {
+      s.events = backupEvents;
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(`第 ${idx + 1} 条操作失败，已回滚本次全部改动：${msg}`);
     }
-    const matchTitle = String(op.pos[0] || "").trim();
-    const existing = mockFindEvent(s, matchTitle, kv.date);
-    undo.deleted.push({ ...existing });
-    s.events = s.events.filter((e) => e.id !== existing.id);
-    messages.push(`已删除日程：${existing.title} ${existing.date}`);
   }
   return messages;
 }
@@ -960,12 +992,12 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const ai = { ...defaultAi(), ...(incoming.ai || {}) };
       ai.enabled = ai.enabled !== false;
       ai.base_url = String(ai.base_url || "").trim().replace(/\/+$/, "");
-      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 智能增强接口地址要以 http:// 或 https:// 开头");
-      if (ai.base_url.length > 300) throw new Error("AI 智能增强接口地址太长");
+      if (ai.base_url && !validAiBaseUrl(ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
+      if (Array.from(ai.base_url).length > 300) throw new Error("AI 智能增强接口地址太长");
       ai.model = String(ai.model || "").trim();
-      if (ai.model.length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
+      if (Array.from(ai.model).length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
       ai.api_key = String(ai.api_key || "").trim();
-      if (ai.api_key.length > 200) throw new Error("AI 智能增强密钥太长");
+      if (Array.from(ai.api_key).length > 200) throw new Error("AI 智能增强密钥太长");
       ai.mode = mockMode(ai.mode);
       incoming.ai = ai;
       s.settings = incoming;
@@ -1009,7 +1041,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         plan,
         review,
         authorized: true,
-        rounds: mode === "fast" ? 1 : mode === "precise" ? 3 : 2,
+        rounds: (mode === "fast" ? 1 : mode === "precise" ? 3 : 2) + 1,
         choice,
       } satisfies T.AiPlan;
     }
@@ -1024,12 +1056,9 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             : null;
       const planText = String(planObj?.plan || "").trim();
       if (!planText) throw new Error("没有可执行的计划");
-      const undo: MockUndoData = { created: [], before: [], deleted: [] };
-      const messages = applyMockPlan(s, planText, undo);
+      const undo: MockUndoData = { created: [], before: [], deleted: [], steps: [] };
       const now = new Date();
-      const id = `h-${now.getTime()}`;
-      const entry: T.AiHistoryEntry = {
-        id,
+      const baseEntry = {
         at: mockLocalStamp(now),
         instruction: instruction.slice(0, 500),
         mode: String(planObj?.mode || mockMode(s.settings.ai?.mode)),
@@ -1038,8 +1067,31 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         authorized: Boolean(planObj?.authorized),
         rounds: Number(planObj?.rounds) || 1,
         choice: String(planObj?.choice || mockChoice(instruction)),
+      };
+      let messages: string[];
+      try {
+        messages = applyMockPlan(s, planText, undo);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const failEntry: T.AiHistoryEntry = {
+          id: `h-${now.getTime()}`,
+          ...baseEntry,
+          messages: [msg],
+          undoable: false,
+          undone: false,
+          undo_note: "执行失败，已自动回滚",
+          undo_data: JSON.stringify({ created: [], before: [], deleted: [], steps: [] }),
+        };
+        s.aiHistory = [failEntry, ...(s.aiHistory || [])].slice(0, 100);
+        save(s);
+        throw new Error(msg);
+      }
+      const id = `h-${now.getTime()}`;
+      const entry: T.AiHistoryEntry = {
+        id,
+        ...baseEntry,
         messages,
-        undoable: undo.created.length + undo.before.length + undo.deleted.length > 0,
+        undoable: (undo.steps?.length || 0) > 0,
         undone: false,
         undo_note: "",
         undo_data: JSON.stringify(undo),
@@ -1056,7 +1108,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const list = s.aiHistory || [];
       const entry = list.find((e) => e.id === id);
       if (!entry) throw new Error("找不到这条操作记录");
-      if (entry.undone) return "这条记录已经撤回过了";
+      if (entry.undone) throw new Error("这条记录已经撤回过了");
       if (!entry.undoable) throw new Error("这条记录不支持撤回");
       let undo: MockUndoData;
       try {
@@ -1064,25 +1116,30 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       } catch {
         throw new Error("这条记录的撤回数据已损坏");
       }
-      const created = Array.isArray(undo.created) ? undo.created : [];
-      const before = Array.isArray(undo.before) ? undo.before : [];
-      const deleted = Array.isArray(undo.deleted) ? undo.deleted : [];
-      const createdSet = new Set(created);
+      const steps: MockUndoStep[] =
+        Array.isArray(undo.steps) && undo.steps.length
+          ? undo.steps
+          : [
+              ...(Array.isArray(undo.created) ? undo.created : []).map((cid) => ({ kind: "create" as const, id: cid })),
+              ...(Array.isArray(undo.before) ? undo.before : []).map((snap) => ({ kind: "update" as const, before: snap })),
+              ...(Array.isArray(undo.deleted) ? undo.deleted : []).map((snap) => ({ kind: "delete" as const, before: snap })),
+            ];
       let count = 0;
-      for (const cid of created) {
-        const beforeLen = s.events.length;
-        s.events = s.events.filter((e) => e.id !== cid);
-        if (s.events.length !== beforeLen) count++;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (step.kind === "create") {
+          const beforeLen = s.events.length;
+          s.events = s.events.filter((e) => e.id !== step.id);
+          if (s.events.length !== beforeLen) count++;
+        } else {
+          const snap = step.before;
+          if (!snap || !snap.id) continue;
+          const idx = s.events.findIndex((e) => e.id === snap.id);
+          if (idx >= 0) s.events[idx] = { ...snap };
+          else s.events.push({ ...snap });
+          count++;
+        }
       }
-      const restore = (snap: T.EventItem) => {
-        if (!snap || !snap.id || createdSet.has(snap.id)) return;
-        const idx = s.events.findIndex((e) => e.id === snap.id);
-        if (idx >= 0) s.events[idx] = { ...snap };
-        else s.events.push({ ...snap });
-        count++;
-      };
-      for (const snap of [...before].reverse()) restore(snap);
-      for (const snap of [...deleted].reverse()) restore(snap);
       const msg = `已撤回 ${count} 项操作`;
       entry.undone = true;
       entry.undo_note = msg;
@@ -1161,6 +1218,11 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     default:
       throw new Error(`mock 未实现命令：${cmd}`);
   }
+}
+
+// 浏览器预览 / 自动化测试直接调用 mock 命令的入口（仅非 Tauri 环境暴露）
+if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
+  (window as unknown as { __deskMockInvoke?: typeof mockInvoke }).__deskMockInvoke = mockInvoke;
 }
 
 export { occurrenceFromEvent };

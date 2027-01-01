@@ -1763,6 +1763,11 @@ html.view-widget body {
   border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--panel);
+  transition: border-color 0.3s ease, background 0.3s ease;
+}
+.ai-history-item.highlight {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .ai-history-head {
   display: flex;
