@@ -40,19 +40,27 @@ Portable exe, no installer. The calendar grid shows lunar dates, solar terms and
 > [!NOTE]
 > Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10). If the zip carries a Windows download mark, right-click → Properties → Unblock before unzipping.
 
+## What's new in 0.1.1
+
+- Week view "work hours only" toggle (8–22 / all day)
+- ICS import merges by `UID`; export a single event as `.ics`
+- Holiday data import / export; selectable reminder sounds with a do-not-disturb window
+- "Next 5 occurrences" preview; search covers notes, results grouped by date with highlights
+- UI polish
+
 ## Features
 
 | Area | Highlights |
 |---|---|
 | Desktop widget | Borderless, transparent, always on top; drag and resize; remembers position and size (multi-monitor and high DPI aware); weeks start on Monday; switch months; today highlighted; dots on days with events |
 | Events | Title, date, start / end time, all-day, notes, 7 colors; click a date to see that day, double-click a date to create an event; manager window with month view, selected day, today and next 7 days, search, create / edit / delete |
-| Reminders | None / at start / 5, 15, 30, 60 minutes before / 1 day before; multiple reminders per event; Windows notifications, plus one summary notification for reminders missed in the last 24 hours at startup |
-| Repeat | Daily / weekly / monthly / yearly with interval and end date; weekly repeat can select multiple weekdays; edit or delete a single occurrence or the whole series |
+| Reminders | None / at start / 5, 15, 30, 60 minutes before / 1 day before; multiple reminders per event; Windows notifications, plus one summary notification for reminders missed in the last 24 hours at startup; reminder sounds are selectable (two beeps / chime / triple / mute), with a do-not-disturb window (overnight supported) |
+| Repeat | Daily / weekly / monthly / yearly with interval and end date; weekly repeat can select multiple weekdays; edit or delete a single occurrence or the whole series; a "next 5 occurrences" preview in the editor |
 | Categories | Default Work / Life / Important, up to 12, editable; filter events by category, category colors on widget dots and month cells |
 | Smart Enhancement | Describe it in one sentence and Smart Enhancement generates a DSL plan, reviews it, and executes it after you confirm; it can create, update, move and delete events. A strict choice step picks one of create / update / move / delete first, and invalid output is retried with feedback (Fast 2, Standard 3, Precise 4 generation attempts; Fast / Standard / Precise = 快速 / 标准 / 精准), and the reported round count includes the choice attempts. Plan execution is atomic: any failing operation rolls back every change from that run and leaves a failure note; ambiguous event titles list candidates and ask for `date=` or `id=`. Every execution is logged in the history list and can be undone in reverse step order (new events removed, updated / moved / deleted events restored from snapshots; stored in `ai-history.json`, up to 100 entries). After a successful run the dialog stays open, clears the old plan and highlights the latest record; editing the instruction after generating a plan invalidates the old plan, so you must regenerate before confirming; dialogs support Esc close, Tab / Shift+Tab focus trapping, focus restoration and screen-reader labels. Uses the built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; you can fill in your own base URL / model / key in Settings → Smart Enhancement — custom base URLs must use `https://` (local debugging may use `http://localhost` or `http://127.0.0.1`) and require your own key and model name. User data such as event titles, notes and categories is wrapped in `<data>` with closing tags escaped and marked as data, not instructions. Text-only, no images |
 | Lunar & holidays | Lunar dates, solar terms and festivals in the calendar grid; Chinese statutory holidays are read from `holidays.json` in the data folder and can be replaced |
 | Tray & hotkey | Tray menu: toggle widget, new event, today and upcoming events, settings, quit; global hotkey `Ctrl+Alt+C` shows / hides the widget by default, changeable in Settings |
-| Import / export | Zip export / import, ICS export / import (EXDATE, RDATE, ordinal BYDAY, timezones, multiple alarms), movable data folder, storage usage, clear WebView cache |
+| Import / export | Zip export / import, ICS export / import (EXDATE, RDATE, ordinal BYDAY, timezones, multiple alarms), movable data folder, storage usage, clear WebView cache; ICS import merges by `UID`, single events can be exported |
 | Backup & theme | Autostart via Startup folder shortcut (no registry), single instance, daily backup keeping 10 copies; light / dark / system theme |
 
 ## How to use
