@@ -835,7 +835,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         settings: s.settings,
         holidays: s.holidays,
         paths: mockPaths(),
-        version: "0.1.1",
+        version: "0.1.2",
         event_count: s.events.length,
       } satisfies T.Bootstrap;
     case "list_events":

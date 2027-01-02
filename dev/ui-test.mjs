@@ -162,8 +162,20 @@ try {
   const evHeadingId = await evDialog.locator("h3").getAttribute("id");
   check(!!evLabelledBy && evLabelledBy === evHeadingId && evHeadingId.startsWith("modal-title-"), "编辑事件弹窗自动补充 aria-labelledby");
   check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("in-title")), "弹窗优先聚焦 data-autofocus 元素");
+  // 有改动时取消需要确认；无改动时直接关闭
+  await page.fill(".in-title", "改一下又不想存");
+  await page.click('.modal-form [data-v="cancel"]');
+  await page.waitForSelector(".modal-box:not(.ev-modal)");
+  check(((await page.locator(".modal-box:not(.ev-modal)").textContent()) || "").includes("内容还没保存"), "有改动时取消弹出放弃确认");
+  await page.click(".modal-box:not(.ev-modal) [data-v='1']");
+  await page.waitForSelector(".modal-form", { state: "detached" });
+  check(true, "确认放弃后弹窗关闭");
+  // 无改动时取消直接关闭（重新打开，不填内容）
+  await page.dblclick(`.cal-cell[data-date="${localDate(2)}"]`);
+  await page.waitForSelector(".modal-form");
   await page.click('.modal-form [data-v="cancel"]');
   await page.waitForSelector(".modal-form", { state: "detached" });
+  check(true, "无改动时取消直接关闭");
 
   // 2. 新建事件（含全天切换、颜色、提醒、每周重复、备注）
   await page.click('[data-act="new-event"]');

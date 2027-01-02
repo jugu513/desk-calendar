@@ -826,7 +826,27 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     document.body.appendChild(wrap);
 
     const q = <T extends HTMLElement>(sel: string) => wrap.querySelector(sel) as T;
-    const close = setupModal(wrap);
+    // 有改动时，Esc / 点遮罩 / 取消先确认，避免误触丢内容
+    const isDirty = (): boolean => {
+      const title = q<HTMLInputElement>(".in-title").value;
+      const d = q<HTMLInputElement>(".in-date").value;
+      const st = q<HTMLInputElement>(".in-start").value;
+      const en = q<HTMLInputElement>(".in-end").value;
+      const notesEl = wrap.querySelector(".in-notes") as HTMLTextAreaElement | null;
+      return (
+        title !== initTitle ||
+        d !== date ||
+        (q<HTMLInputElement>(".in-allday").checked ? true : false) !== allDay ||
+        st !== initStart ||
+        en !== initEnd ||
+        (notesEl ? notesEl.value : "") !== initNotes
+      );
+    };
+    const confirmDiscard = async (): Promise<boolean> => {
+      if (!isDirty()) return true;
+      return modalConfirm({ title: existing ? "放弃修改" : "放弃新建", message: "内容还没保存，确定放弃吗？", confirmText: "放弃" });
+    };
+    const close = setupModal(wrap, { confirmClose: confirmDiscard });
 
     function updateRepeatPreview(): void {
       const box = wrap.querySelector(".repeat-preview") as HTMLElement | null;
@@ -874,7 +894,9 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap || t.dataset.v === "cancel") {
-        close();
+        void (async () => {
+          if (await confirmDiscard()) close();
+        })();
         return;
       }
       const sw = t.closest("[data-color]") as HTMLElement | null;

@@ -83,6 +83,8 @@ export function toastAction(message: string, actionLabel: string, onAction: () =
 export interface ModalOptions {
   initialFocus?: HTMLElement | null;
   onClose?: () => void;
+  /// 用户按 Esc 时先询问；返回 false 则不关闭（程序式调用 close() 不受影响）
+  confirmClose?: () => Promise<boolean> | boolean;
 }
 
 const MODAL_FOCUSABLE =
@@ -146,13 +148,17 @@ export function setupModal(wrap: HTMLElement, opts: ModalOptions = {}): () => vo
     if (prev && prev.isConnected && typeof prev.focus === "function") prev.focus();
   };
   entry.close = close;
+  const requestClose = async () => {
+    if (opts.confirmClose && !(await opts.confirmClose())) return;
+    close();
+  };
   modalStack.push(entry);
   const onKey = (e: KeyboardEvent) => {
     if (modalStack[modalStack.length - 1] !== entry) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      void requestClose();
       return;
     }
     if (e.key !== "Tab") return;

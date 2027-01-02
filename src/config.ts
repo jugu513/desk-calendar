@@ -1,5 +1,5 @@
 export const APP_NAME = "桌面日程";
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";
 
 export const GITHUB_REPO = "jugu513/desk-calendar";
 export const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -14,7 +14,15 @@ export const OTHER_WORKS: { name: string; url: string }[] = [
 
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: "0.1.1",
+    version: "0.1.2",
+    date: "2027-01-08",
+    items: [
+      "编辑事件填了内容再按 Esc / 取消，会先问一次再放弃，不怕手滑丢内容",
+      "界面细节打磨",
+    ],
+  },
+  {
+    version: "0.1.2",
     date: "2027-01-02",
     items: [
       "事件页新增离线快速添加：输入「明天下午3点开会 1小时，提前15分钟」实时解析，确认后打开编辑框",
