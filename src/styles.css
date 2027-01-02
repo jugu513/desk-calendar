@@ -2192,3 +2192,67 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 2px; paddi
   .cal-card, .cal-grid, .ym-month { border: 0 !important; box-shadow: none !important; background: #fff !important; }
   .ym-month { break-inside: avoid; }
 }
+
+/* ---------- 0.1.1 视觉打磨：日历微交互 ---------- */
+html { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background: var(--line-2); }
+
+.btn { transition: background .15s, border-color .15s, color .15s, box-shadow .15s, transform .1s; }
+.btn:not(:disabled):hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.btn:not(:disabled):active { transform: none; box-shadow: none; }
+.btn-primary:not(:disabled):hover { box-shadow: 0 2px 8px color-mix(in srgb, var(--btn-solid) 26%, transparent); }
+.btn-danger:not(:disabled):hover { box-shadow: 0 2px 8px color-mix(in srgb, var(--danger) 28%, transparent); }
+.icon-btn:active { transform: scale(.92); }
+
+/* 日历格子：背景与选中框平滑过渡，按下轻微回压 */
+.cal-cell { transition: background .14s ease, box-shadow .16s ease; }
+.cal-cell:active { transform: scale(.985); }
+.cal-cell.selected { animation: cell-sel .18s ease-out; }
+@keyframes cell-sel { from { box-shadow: inset 0 0 0 0 var(--accent); } to { box-shadow: inset 0 0 0 2px var(--accent); } }
+.cal-num { transition: transform .14s; }
+.cal-cell:hover .cal-num { transform: scale(1.12); transform-origin: left center; }
+
+/* 月历事件条：悬浮高亮 */
+.cal-ev { border-radius: 3px; transition: background .13s ease, padding .13s ease; }
+.cal-ev:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.cal-ev i { transition: transform .14s; }
+.cal-ev:hover i { transform: scale(1.35); }
+.cal-more { transition: color .13s; }
+.cal-more:hover { color: var(--accent); text-decoration: underline; }
+
+/* 侧栏 / 列表：日期点放大，事件行渐显浮起 */
+.ev-dot { transition: transform .15s, box-shadow .15s; }
+.day-item:hover .ev-dot { transform: scale(1.25); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.ev-item { transition: box-shadow .18s, transform .18s, border-color .18s; }
+.ev-item:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.ev-actions { transition: opacity .15s, transform .15s; transform: translateX(3px); }
+.day-item:hover .ev-actions, .day-item:focus-within .ev-actions { transform: none; }
+
+.cat-dot { transition: transform .15s; }
+.cat-row:hover .cat-dot { transform: scale(1.25); }
+.filter-chip { transition: background .14s, border-color .14s, color .14s, transform .1s; }
+.filter-chip:hover { transform: translateY(-1px); }
+.filter-chip:active { transform: none; }
+
+/* 弹窗与 toast */
+.modal-mask, .zoom-mask { backdrop-filter: blur(2px); }
+#app-toast { transition: opacity .18s, transform .22s cubic-bezier(.2, .8, .3, 1.1); }
+
+input, select, textarea { transition: border-color .15s, box-shadow .15s; }
+input[type="checkbox"] { transition: transform .12s; }
+input[type="checkbox"]:active { transform: scale(.9); }
+.panel { transition: box-shadow .18s; }
+
+.mode-opt { transition: background .14s, border-color .14s, transform .12s; }
+.mode-opt:hover { transform: translateY(-1px); }
+.color-chip { transition: transform .14s, box-shadow .14s; }
+.color-chip:hover { transform: scale(1.15); }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn, .icon-btn, .cal-cell, .cal-num, .cal-ev, .cal-ev i, .ev-dot, .ev-item, .ev-actions,
+  .cat-dot, .filter-chip, .mode-opt, .color-chip, input[type="checkbox"] {
+    animation: none !important; transition: none !important;
+  }
+}
