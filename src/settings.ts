@@ -233,7 +233,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     body.innerHTML = `
       <section class="card">
         <h2>智能增强</h2>
-        <p class="card-text">留空使用内置模型（讯飞星火 lite），或填写自己的 OpenAI 兼容接口。</p>
+        <p class="card-text">留空用内置模型（讯飞星火 lite），也可填 OpenAI 兼容接口。</p>
         <div class="row">
           <div class="row-main"><div class="row-title">启用</div><div class="row-desc">关闭后入口不可用</div></div>
           <label class="switch"><input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /><span></span></label>
@@ -255,7 +255,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <label>模型<input type="text" id="ai-model" placeholder="留空使用内置模型" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空使用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="card-text">只发送文字。密钥存于本机 settings.json，备份与导出不含密钥。</p>
+        <p class="card-text">只发送文字；密钥存于本机 settings.json，备份与导出不含密钥。</p>
         <div class="btn-row"><button class="btn" data-act="save-ai">保存设置</button></div>
       </section>`;
   }
