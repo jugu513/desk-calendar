@@ -32,16 +32,17 @@ Portable exe, no installer. The calendar grid shows lunar dates, solar terms and
 
 | Version | File | How |
 |---|---|---|
-| Latest 0.1.1 | [DeskCalendar_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-calendar/releases/latest/download/DeskCalendar_0.1.1_win64_portable.zip) | Unzip, double-click `DeskCalendar.exe` |
+| Latest 0.1.2 | [DeskCalendar_0.1.2_win64_portable.zip](https://github.com/jugu513/desk-calendar/releases/latest/download/DeskCalendar_0.1.2_win64_portable.zip) | Unzip, double-click `DeskCalendar.exe` |
 
 > [!TIP]
-> Verify the download with SHA256 (`ed053e46777801bc27b6002f4305f24f6590506d5c16e33b376bdd712c6d9b8a  DeskCalendar_0.1.1_win64_portable.zip`), also kept in [SHA256SUMS.txt](SHA256SUMS.txt).
+> Verify the download with `Get-FileHash .\DeskCalendar_0.1.2_win64_portable.zip -Algorithm SHA256` against `SHA256SUMS.txt` on the release page.
 
 > [!NOTE]
 > Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10). If the zip carries a Windows download mark, right-click → Properties → Unblock before unzipping.
 
 ## What's new in 0.1.1
 
+- The editor asks before discarding unsaved changes (Esc / cancel)
 - Week view "work hours only" toggle (8–22 / all day)
 - ICS import merges by `UID`; export a single event as `.ics`
 - Holiday data import / export; selectable reminder sounds with a do-not-disturb window

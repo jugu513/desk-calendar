@@ -32,12 +32,11 @@ Windows 绿色 exe，解压双击就能用，不用安装。日历格子显示�
 
 | 版本 | 文件 | 怎么用 |
 |---|---|---|
-| 最新版 0.1.1 | [DeskCalendar_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-calendar/releases/latest/download/DeskCalendar_0.1.1_win64_portable.zip) | 解压，双击 `DeskCalendar.exe` |
+| 最新版 0.1.2 | [DeskCalendar_0.1.2_win64_portable.zip](https://github.com/jugu513/desk-calendar/releases/latest/download/DeskCalendar_0.1.2_win64_portable.zip) | 解压，双击 `DeskCalendar.exe` |
 
 > [!TIP]
 > 下载后可以核对 SHA256，确认文件没有被改动：
-> `ed053e46777801bc27b6002f4305f24f6590506d5c16e33b376bdd712c6d9b8a  DeskCalendar_0.1.1_win64_portable.zip`
-> 在 PowerShell 里运行 `Get-FileHash .\DeskCalendar_0.1.1_win64_portable.zip -Algorithm SHA256` 对照即可，校验值也保存在仓库的 [SHA256SUMS.txt](SHA256SUMS.txt)。
+> 下载后可在 PowerShell 里运行 `Get-FileHash .\DeskCalendar_0.1.2_win64_portable.zip -Algorithm SHA256`，和发布页 `SHA256SUMS.txt` 里的值对照。
 
 > [!NOTE]
 > 系统要求：Windows 10 / 11。Win11 自带 WebView2，Win10 多数已有，缺失时会提示安装。
@@ -45,6 +44,7 @@ Windows 绿色 exe，解压双击就能用，不用安装。日历格子显示�
 
 ## 0.1.1 更新了什么
 
+- 编辑事件有改动时，Esc / 取消会先确认再放弃
 - 周视图「仅工作时间」切换（8–22 时 / 全天）
 - ICS 导入按 `UID` 合并去重；单条事件导出 `.ics`
 - 节假日数据导入 / 导出；提醒音可选，支持勿扰时段
