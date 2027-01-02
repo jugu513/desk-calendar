@@ -231,6 +231,50 @@ check(mockTs.includes("执行失败，已自动回滚") && /throw new Error\("�
 check(readme.includes("https://") && readme.includes("执行失败，已自动回滚") && readme.includes("<data>"), "README 同步安全与执行语义");
 check(read("docs/FAQ.md").includes("https://") && read("docs/FAQ.md").includes("执行失败，已自动回滚"), "FAQ 同步安全与执行语义");
 
+// 本轮共性修复：弹窗焦点陷阱 / 图标按钮语义 / 设置保存串行化 / 更新检查 / mock 对齐 / AI 计划绑定
+const indexHtml = read("index.html");
+check(indexHtml.includes('rel="icon"') && indexHtml.includes("data:,"), "index.html 提供内联 favicon 避免 404");
+check(
+  uiTs.includes("data-autofocus") &&
+    uiTs.includes("aria-labelledby") &&
+    uiTs.includes("getClientRects") &&
+    uiTs.includes("modalStack") &&
+    uiTs.includes('e.key !== "Tab"'),
+  "弹窗焦点陷阱、data-autofocus 与 aria-labelledby",
+);
+check(
+  managerTs.includes('aria-label="编辑事件：') && managerTs.includes('aria-label="删除事件：') && managerTs.includes('title="编辑"'),
+  "事件图标按钮带 aria-label 并保留 title",
+);
+check(
+  managerTs.includes("指令已修改，请重新生成计划") &&
+    managerTs.includes('input.addEventListener("input"') &&
+    managerTs.includes("currentInstruction"),
+  "AI 修改指令后旧计划作废",
+);
+check(
+  settingsTs.includes("saveSettingsPatch") &&
+    settingsTs.includes("saveQueue") &&
+    (settingsTs.match(/api\.saveSettings\(/g) || []).length === 1,
+  "设置保存统一走串行队列",
+);
+check(
+  settingsTs.includes("AbortController") &&
+    settingsTs.includes("8000") &&
+    settingsTs.includes("https://github.com/jugu513/desk-calendar/"),
+  "检查更新有超时并校验发布链接",
+);
+check(
+  mockTs.includes("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型") &&
+    mockTs.includes("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型") &&
+    mockTs.includes("热键不能为空") &&
+    mockTs.includes("标题太长（最多 200 字）") &&
+    mockTs.includes("TextEncoder"),
+  "mock 与 Rust 校验及字节统计对齐",
+);
+check(configTs.includes("焦点陷阱") && configTs.includes("串行化") && configTs.includes("旧计划"), "更新日志包含本轮修复摘要");
+check(read("docs/FAQ.md").includes("指令已修改，请重新生成计划"), "FAQ 说明改指令作废旧计划");
+
 if (failed) {
   console.error(`\n${failed} 项未通过`);
   process.exit(1);

@@ -66,6 +66,22 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     </div>`;
   const body = $("#settings-body", root);
 
+  let saveQueue: Promise<unknown> = Promise.resolve();
+  /// 设置保存串行化：按顺序执行，每次基于最新 settings 合并，失败不影响后续保存。
+  function saveSettingsPatch(patch: Partial<Settings>): Promise<Settings> {
+    const run = saveQueue.then(async () => {
+      if (!settings) throw new Error("设置尚未加载");
+      const saved = await api.saveSettings({ ...settings, ...patch });
+      settings = saved;
+      return saved;
+    });
+    saveQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   function render(): void {
     if (!settings) return;
     applyAppTheme(settings.theme);
@@ -348,10 +364,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const themeBtn = t.closest(".theme-opt[data-theme]") as HTMLElement | null;
     if (themeBtn && settings) {
       const theme = themeBtn.dataset.theme as Settings["theme"];
-      void api
-        .saveSettings({ ...settings, theme })
+      void saveSettingsPatch({ theme })
         .then((saved) => {
-          settings = saved;
           applyAppTheme(saved.theme);
           render();
         })
@@ -372,7 +386,6 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       if (urlBtn?.dataset.url) void api.openUrl(urlBtn.dataset.url).catch((err) => toast(String(err)));
       return;
     }
-    const s = settings;
     switch (act) {
       case "save-hotkey": {
         const val = (body.querySelector(".in-hotkey") as HTMLInputElement).value.trim();
@@ -380,10 +393,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           toast("热键不能为空");
           return;
         }
-        void api
-          .saveSettings({ ...s, hotkey_toggle_calendar: val })
-          .then(async (saved) => {
-            settings = saved;
+        void saveSettingsPatch({ hotkey_toggle_calendar: val })
+          .then(async () => {
             hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
             render();
             toast(hotkeyErrors.length ? "热键格式或注册有问题，请看下方提示" : "热键已保存");
@@ -428,10 +439,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           }
           cleaned.push({ name, color: c.color });
         }
-        void api
-          .saveSettings({ ...s, categories: cleaned })
+        void saveSettingsPatch({ categories: cleaned })
           .then((saved) => {
-            settings = saved;
             catDraft = cloneCategories(saved.categories);
             render();
             toast("分类已保存");
@@ -456,10 +465,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           toast("密钥太长");
           return;
         }
-        void api
-          .saveSettings({ ...s, ai: { enabled, base_url, model, api_key, mode: aiModeDraft } })
-          .then((saved) => {
-            settings = saved;
+        void saveSettingsPatch({ ai: { enabled, base_url, model, api_key, mode: aiModeDraft } })
+          .then(() => {
             render();
             toast("设置已保存");
           })
@@ -599,21 +606,34 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         void (async () => {
           const el = document.getElementById("update-result");
           if (el) el.textContent = "正在检查…";
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 8000);
           try {
-            const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
+            const res = await fetch(RELEASES_API, {
+              headers: { Accept: "application/vnd.github+json" },
+              signal: controller.signal,
+            });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             const latest = extractVersion(data);
+            const htmlUrl = typeof data?.html_url === "string" ? data.html_url : "";
+            const releaseUrl = htmlUrl.startsWith("https://github.com/jugu513/desk-calendar/") ? htmlUrl : RELEASES_PAGE;
             if (!el) return;
+            const link = `<button class="link-btn" data-url="${escapeHtml(releaseUrl)}">打开发布页</button>`;
             if (!latest) {
-              el.innerHTML = `有新版本发布。<button class="link-btn" data-act="open-releases">打开发布页</button>`;
+              el.innerHTML = `有新版本发布。${link}`;
             } else if (compareVersion(latest, APP_VERSION) > 0) {
-              el.innerHTML = `发现新版本 v${escapeHtml(latest)}。<button class="link-btn" data-act="open-releases">打开发布页</button>`;
+              el.innerHTML = `发现新版本 v${escapeHtml(latest)}。${link}`;
             } else {
               el.textContent = `已是最新版本（v${APP_VERSION}）。`;
             }
           } catch (err) {
-            if (el) el.textContent = `检查更新失败：${String(err)}。可以打开发布页手动查看。`;
+            if (el) {
+              const msg = (err as Error)?.name === "AbortError" ? "请求超时（8 秒）" : String(err);
+              el.textContent = `检查更新失败：${msg}。可以打开发布页手动查看。`;
+            }
+          } finally {
+            window.clearTimeout(timer);
           }
         })();
         break;
@@ -629,10 +649,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const t = e.target as HTMLElement;
     if (t.classList.contains("sw-autostart") && settings) {
       const checked = (t as HTMLInputElement).checked;
-      void api
-        .saveSettings({ ...settings, autostart: checked })
-        .then((saved) => {
-          settings = saved;
+      void saveSettingsPatch({ autostart: checked })
+        .then(() => {
           toast(checked ? "已开启开机自启" : "已关闭开机自启");
         })
         .catch((err) => {

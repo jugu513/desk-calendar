@@ -4,6 +4,7 @@ import { AI_BASE_URL_ERROR, legacyRemindFromOffsets, remindOffsetFromLegacy, val
 
 const KEY = "deskcalendar-mock-v1";
 const ACTION_KEY = "deskcalendar-mock-action";
+const BUILTIN_AI_BASE = "https://spark-api-open.xf-yun.com/v1";
 
 interface MockState {
   events: T.EventItem[];
@@ -664,6 +665,7 @@ function applyMockPlan(s: MockState, plan: string, undo: MockUndoData): string[]
       if (op.op === "create") {
         const title = String(op.pos[0] || "").trim();
         if (!title) throw new Error(`第 ${op.lineNo} 行：create 需要一个标题`);
+        if (Array.from(title).length > 200) throw new Error(`第 ${op.lineNo} 行：标题太长（最多 200 字）`);
         const date = String(kv.date || "").trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`第 ${op.lineNo} 行：create 缺少 date 参数`);
         let allDay = false;
@@ -723,6 +725,7 @@ function applyMockPlan(s: MockState, plan: string, undo: MockUndoData): string[]
         if (kv.title !== undefined) {
           const t = kv.title.trim();
           if (!t) throw new Error(`第 ${op.lineNo} 行：标题不能为空`);
+          if (Array.from(t).length > 200) throw new Error(`第 ${op.lineNo} 行：标题太长（最多 200 字）`);
           next.title = t;
         }
         if (kv.all_day !== undefined) {
@@ -839,6 +842,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const inp: T.EventInput = args.input || ({} as T.EventInput);
       const title = String(inp.title || "").trim();
       if (!title) throw new Error("标题不能为空");
+      if (Array.from(title).length > 200) throw new Error("标题太长（最多 200 字）");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(inp.date || ""))) throw new Error("日期格式应为 YYYY-MM-DD");
       const allDay = Boolean(inp.all_day);
       let start = "";
@@ -862,7 +866,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const byday = cleanByday(inp.byday, repeat);
       const exdates = repeat === "none" ? [] : cleanDateList(inp.exdates);
       const rdates = cleanDateList(inp.rdates);
-      const category = cleanCategory(inp.category);
+      const category = String(inp.category ?? "").trim();
+      if (Array.from(category).length > 20) throw new Error("分类名称太长（最多 20 字）");
       const color = validColor(inp.color || "orange");
       const notes = String(inp.notes || "").trimEnd();
       const now = nowIso();
@@ -983,7 +988,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       for (const c of incoming.categories || []) {
         const name = String(c?.name || "").trim();
         if (!name) continue;
-        if (name.length > 20) throw new Error("分类名称太长（最多 20 字）");
+        if (Array.from(name).length > 20) throw new Error("分类名称太长（最多 20 字）");
         if (cats.some((x) => x.name === name)) continue;
         if (cats.length >= 12) throw new Error("分类最多 12 个");
         cats.push({ name, color: validColor(String(c?.color || "orange")) });
@@ -998,6 +1003,14 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (Array.from(ai.model).length > 60) throw new Error("模型名太长，最多 60 个字符");
       ai.api_key = String(ai.api_key || "").trim();
       if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
+      if (ai.base_url && ai.base_url !== BUILTIN_AI_BASE) {
+        if (!ai.api_key) {
+          throw new Error("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型");
+        }
+        if (!ai.model) {
+          throw new Error("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型");
+        }
+      }
       ai.mode = mockMode(ai.mode);
       incoming.ai = ai;
       s.settings = incoming;
@@ -1008,7 +1021,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "parse_event_nl": {
       const text = String(args.text || "").trim();
       if (!text) throw new Error("先输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
-      if (text.length > 500) throw new Error("这句话太长了，最多 500 字");
+      if (Array.from(text).length > 500) throw new Error("这句话太长了，最多 500 字");
       const today = localDateStr(new Date());
       const result: T.ParsedEvent = {
         title: text.includes("评审") ? "项目评审" : "开会",
@@ -1024,7 +1037,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "ai_plan_calendar": {
       const instruction = String(args.instruction || "").trim();
       if (!instruction) throw new Error("输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
-      if (instruction.length > 500) throw new Error("这句话太长了，最多 500 字");
+      if (Array.from(instruction).length > 500) throw new Error("这句话太长了，最多 500 字");
       const ai = s.settings.ai || defaultAi();
       if (ai.enabled === false) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const mode = mockMode(ai.mode);
@@ -1060,7 +1073,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const now = new Date();
       const baseEntry = {
         at: mockLocalStamp(now),
-        instruction: instruction.slice(0, 500),
+        instruction: Array.from(instruction).slice(0, 500).join(""),
         mode: String(planObj?.mode || mockMode(s.settings.ai?.mode)),
         plan: planText,
         review: String(planObj?.review || ""),
@@ -1153,10 +1166,12 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "set_data_dir":
       throw new Error("浏览器预览不支持修改数据目录");
     case "data_usage": {
-      const eventsBytes = JSON.stringify(s.events).length;
+      const encoder = new TextEncoder();
+      const eventsBytes = encoder.encode(JSON.stringify(s.events)).length;
+      const holidaysBytes = encoder.encode(JSON.stringify(s.holidays)).length;
       return {
         paths: mockPaths(),
-        data_bytes: eventsBytes + JSON.stringify(s.holidays).length,
+        data_bytes: eventsBytes + holidaysBytes,
         events_bytes: eventsBytes,
         backups_bytes: s.settings.last_backup ? 1024 : 0,
         backup_count: s.settings.last_backup ? 1 : 0,

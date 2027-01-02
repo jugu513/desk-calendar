@@ -55,39 +55,117 @@ export interface ModalOptions {
 }
 
 const MODAL_FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
-/// 通用模态弹窗辅助：Esc 关闭、打开时聚焦首个可聚焦元素、关闭时移除监听并还原焦点。
+interface ModalEntry {
+  wrap: HTMLElement;
+  close: () => void;
+}
+
+const modalStack: ModalEntry[] = [];
+let modalHeadingSeq = 0;
+
+function isFocusableVisible(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (el.hasAttribute("disabled")) return false;
+  if (el.tabIndex < 0) return false;
+  if (el.getAttribute("aria-hidden") === "true") return false;
+  return el.getClientRects().length > 0;
+}
+
+function visibleFocusables(wrap: HTMLElement): HTMLElement[] {
+  return Array.from(wrap.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)).filter(isFocusableVisible);
+}
+
+/// 给缺少 aria-label / aria-labelledby 的对话框补上指向标题的 aria-labelledby。
+function ensureDialogLabels(wrap: HTMLElement): void {
+  const dialogs = new Set<HTMLElement>();
+  if (wrap.matches('.modal-box[role="dialog"], [role="dialog"]')) dialogs.add(wrap);
+  wrap.querySelectorAll<HTMLElement>('.modal-box[role="dialog"], [role="dialog"]').forEach((el) => dialogs.add(el));
+  for (const dialog of dialogs) {
+    if (dialog.hasAttribute("aria-label") || dialog.hasAttribute("aria-labelledby")) continue;
+    const heading = dialog.querySelector<HTMLElement>("h2, h3");
+    if (!heading) continue;
+    if (!heading.id || (document.getElementById(heading.id) && document.getElementById(heading.id) !== heading)) {
+      let id = "";
+      do {
+        id = `modal-title-${++modalHeadingSeq}`;
+      } while (document.getElementById(id));
+      heading.id = id;
+    }
+    dialog.setAttribute("aria-labelledby", heading.id);
+  }
+}
+
+/// 通用模态弹窗辅助：Esc 关闭（仅最上层）、Tab / Shift+Tab 焦点陷阱、打开时优先聚焦
+/// [data-autofocus] / 首个可聚焦元素、自动补 aria-labelledby、关闭时移除监听并还原焦点。
 /// 返回关闭函数；调用方应统一通过它关闭弹窗。
 export function setupModal(wrap: HTMLElement, opts: ModalOptions = {}): () => void {
   const prev = document.activeElement as HTMLElement | null;
   let closed = false;
+  const entry: ModalEntry = { wrap, close: () => {} };
   const close = () => {
     if (closed) return;
     closed = true;
+    const idx = modalStack.indexOf(entry);
+    if (idx >= 0) modalStack.splice(idx, 1);
     document.removeEventListener("keydown", onKey, true);
     if (wrap.isConnected) wrap.remove();
     if (opts.onClose) opts.onClose();
     if (prev && prev.isConnected && typeof prev.focus === "function") prev.focus();
   };
+  entry.close = close;
+  modalStack.push(entry);
   const onKey = (e: KeyboardEvent) => {
+    if (modalStack[modalStack.length - 1] !== entry) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       close();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const focusables = visibleFocusables(wrap);
+    if (!focusables.length) {
+      e.preventDefault();
+      const box = wrap.querySelector<HTMLElement>(".modal-box");
+      if (box) {
+        if (box.tabIndex < 0) box.tabIndex = -1;
+        box.focus();
+      }
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    const idx = active ? focusables.indexOf(active) : -1;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (idx === -1) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
     }
   };
   document.addEventListener("keydown", onKey, true);
-  let target: HTMLElement | null = opts.initialFocus || null;
+  ensureDialogLabels(wrap);
+  let target: HTMLElement | null = opts.initialFocus && isFocusableVisible(opts.initialFocus) ? opts.initialFocus : null;
   if (!target) {
-    const focusables = Array.from(wrap.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)).filter(
-      (el) => el.offsetParent !== null,
-    );
+    const auto = wrap.querySelector<HTMLElement>("[data-autofocus]");
+    if (isFocusableVisible(auto)) target = auto;
+  }
+  if (!target) {
+    const focusables = visibleFocusables(wrap);
     target = focusables[0] || null;
-    if (!target) {
-      target = wrap.querySelector<HTMLElement>(".modal-box");
-      if (target) target.tabIndex = -1;
-    }
+  }
+  if (!target) {
+    target = wrap.querySelector<HTMLElement>(".modal-box");
+    if (target) target.tabIndex = -1;
   }
   if (target) target.focus();
   return close;

@@ -202,8 +202,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 ${o.notes ? `<div class="day-notes">${escapeHtml(o.notes)}</div>` : ""}
               </div>
               <div class="ev-actions">
-                <button class="icon-btn" data-act="edit" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="编辑">${iconSvg("edit", 14)}</button>
-                <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="删除">${iconSvg("trash", 14)}</button>
+                <button class="icon-btn" data-act="edit" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="编辑" aria-label="编辑事件：${escapeHtml(o.title)}（${escapeHtml(o.date)}）">${iconSvg("edit", 14)}</button>
+                <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(o.event_id)}" data-date="${escapeHtml(o.date)}" title="删除" aria-label="删除事件：${escapeHtml(o.title)}（${escapeHtml(o.date)}）">${iconSvg("trash", 14)}</button>
               </div>
             </article>`;
           })
@@ -356,8 +356,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             ${ev.notes ? `<div class="ev-notes">${escapeHtml(ev.notes)}</div>` : ""}
           </div>
           <div class="ev-actions">
-            <button class="icon-btn" data-act="edit" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="编辑">${iconSvg("edit", 14)}</button>
-            <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="删除">${iconSvg("trash", 14)}</button>
+            <button class="icon-btn" data-act="edit" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="编辑" aria-label="编辑事件：${escapeHtml(ev.title)}（${escapeHtml(ev.date)}）">${iconSvg("edit", 14)}</button>
+            <button class="icon-btn danger" data-act="del" data-id="${escapeHtml(ev.id)}" data-date="${escapeHtml(ev.date)}" title="删除" aria-label="删除事件：${escapeHtml(ev.title)}（${escapeHtml(ev.date)}）">${iconSvg("trash", 14)}</button>
           </div>
         </article>`;
       })
@@ -452,7 +452,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               </div>`
             : ""
         }
-        <label>标题<input type="text" class="in-title" maxlength="200" placeholder="例如：项目评审" value="${escapeHtml(initTitle)}" /></label>
+        <label>标题<input type="text" class="in-title" data-autofocus maxlength="200" placeholder="例如：项目评审" value="${escapeHtml(initTitle)}" /></label>
         <div class="form-row-2">
           <label>日期<input type="date" class="in-date" value="${date}" /></label>
           <label class="check inline"><input type="checkbox" class="in-allday" ${allDay ? "checked" : ""} /> 全天</label>
@@ -693,7 +693,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <h3>AI 智能增强</h3>
         <div class="ai-mode">当前模式：<strong>${modeName}</strong><span class="ai-mode-desc">${modeDesc}</span></div>
         <p class="ai-tip">输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒。确认计划后才会执行。</p>
-        <label>怎么安排<input type="text" class="in-ai-text" maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
+        <label>怎么安排<input type="text" class="in-ai-text" data-autofocus maxlength="500" placeholder="明天下午3点开会 1小时，提前15分钟提醒" /></label>
         <div class="ai-examples">${examples.map((ex) => `<button type="button" class="ai-example" data-example="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`).join("")}</div>
         <div class="ai-err hidden"></div>
         <div class="ai-plan hidden"><div class="ai-sec-title">日程计划</div><div class="ai-choice hidden"></div><pre></pre></div>
@@ -724,12 +724,35 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     let currentPlan: AiPlan | null = null;
     let currentInstruction = "";
     let busy = false;
+    let generating = false;
     let undoBusy = false;
     const showErr = (msg: string) => {
       errEl.textContent = msg;
       errEl.classList.remove("hidden");
     };
     const clearErr = () => errEl.classList.add("hidden");
+    const resetPlanView = () => {
+      planBox.classList.add("hidden");
+      planPre.textContent = "";
+      choiceEl.classList.add("hidden");
+      choiceEl.textContent = "";
+      reviewBox.classList.add("hidden");
+      reviewBody.innerHTML = "";
+      confirmBtn.classList.add("hidden");
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = "确认执行";
+      if (!busy && !generating) {
+        goBtn.disabled = false;
+        goBtn.textContent = "生成计划";
+      }
+    };
+    const invalidatePlan = (msg?: string) => {
+      const had = currentPlan !== null || currentInstruction !== "";
+      currentPlan = null;
+      currentInstruction = "";
+      resetPlanView();
+      if (had && msg) showErr(msg);
+    };
     const renderHistory = () => {
       const list = aiHistory.slice(0, 10);
       if (!list.length) {
@@ -758,6 +781,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     };
     void loadAiHistory().then(renderHistory);
     const submit = () => {
+      if (generating) return;
       const text = input.value.trim();
       if (!text) {
         showErr("先输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
@@ -768,15 +792,27 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         return;
       }
       clearErr();
+      generating = true;
+      currentPlan = null;
+      currentInstruction = text;
+      planBox.classList.add("hidden");
+      planPre.textContent = "";
+      choiceEl.classList.add("hidden");
+      choiceEl.textContent = "";
+      reviewBox.classList.add("hidden");
+      reviewBody.innerHTML = "";
+      confirmBtn.classList.add("hidden");
       goBtn.disabled = true;
       goBtn.textContent = "生成中…";
-      confirmBtn.classList.add("hidden");
-      choiceEl.classList.add("hidden");
-      currentPlan = null;
       void api
         .aiPlanCalendar(text)
         .then((res) => {
           if (!alive()) return;
+          generating = false;
+          if (input.value.trim() !== text) {
+            invalidatePlan("指令已修改，请重新生成计划");
+            return;
+          }
           currentPlan = res;
           currentInstruction = text;
           goBtn.disabled = false;
@@ -793,18 +829,26 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         })
         .catch((err) => {
           if (!alive()) return;
+          generating = false;
+          currentPlan = null;
+          currentInstruction = "";
           goBtn.disabled = false;
           goBtn.textContent = "生成计划";
           showErr(String(err));
         });
     };
     const apply = () => {
-      if (!currentPlan || busy) return;
+      if (!currentPlan || busy || generating) return;
+      const text = input.value.trim();
+      if (!currentInstruction || text !== currentInstruction) {
+        invalidatePlan("指令已修改，请重新生成计划");
+        return;
+      }
       busy = true;
       confirmBtn.disabled = true;
       confirmBtn.textContent = "执行中…";
       void api
-        .aiApplyCalendar(currentInstruction || input.value.trim(), currentPlan)
+        .aiApplyCalendar(currentInstruction, currentPlan)
         .then(async (res) => {
           if (!alive()) return;
           const msg = res.messages && res.messages.length ? res.messages[0] : "已执行";
@@ -813,8 +857,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           await loadAiHistory();
           if (!alive()) return;
           busy = false;
-          confirmBtn.disabled = true;
-          confirmBtn.textContent = "已执行";
+          currentPlan = null;
+          currentInstruction = "";
+          resetPlanView();
+          clearErr();
           renderHistory();
           const latest = historyBox.querySelector(".ai-history-item") as HTMLElement | null;
           if (latest) {
@@ -831,6 +877,9 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           showErr(String(err));
         });
     };
+    input.addEventListener("input", () => {
+      if (currentPlan) invalidatePlan("指令已修改，请重新生成计划");
+    });
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap || t.dataset.v === "cancel") {
@@ -839,7 +888,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       }
       const ex = t.closest("[data-example]") as HTMLElement | null;
       if (ex) {
-        input.value = ex.dataset.example || "";
+        const next = ex.dataset.example || "";
+        const changed = input.value !== next;
+        input.value = next;
+        if (changed && currentPlan) invalidatePlan("指令已修改，请重新生成计划");
+        else clearErr();
         input.focus();
         return;
       }

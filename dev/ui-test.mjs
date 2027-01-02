@@ -96,6 +96,12 @@ try {
   check((await page.locator(".cal-grid .cal-cell").count()) === 42, "管理窗口渲染 6x7 月历格子");
   check((await page.locator(".cal-cell.today").count()) === 1, "今日高亮");
   check((await page.locator(".day-list .day-item").count()) >= 2, "选中日显示今日事件");
+  const editIcon = page.locator('.day-list .icon-btn[data-act="edit"]').first();
+  const delIcon = page.locator('.day-list .icon-btn[data-act="del"]').first();
+  const editAria = await editIcon.getAttribute("aria-label");
+  const delAria = await delIcon.getAttribute("aria-label");
+  check(!!editAria && editAria.includes("编辑事件：") && editAria.includes("（") && (await editIcon.getAttribute("title")) === "编辑", "事件编辑图标按钮带标题 / 日期 aria-label 并保留 title");
+  check(!!delAria && delAria.includes("删除事件：") && delAria.includes("（") && (await delIcon.getAttribute("title")) === "删除", "事件删除图标按钮带标题 / 日期 aria-label 并保留 title");
   check((await page.locator(".cal-lunar").allTextContents()).some((t) => t.trim().length > 0), "月历格子显示农历 / 节气 / 节日");
   check((await page.locator(".up-item").count()) >= 3, "今天与未来 7 天列表有事件");
   check((await page.locator(".cal-ev").count()) >= 1, "月历格子显示事件");
@@ -107,6 +113,11 @@ try {
   await page.waitForSelector(".modal-form");
   check((await page.locator(".in-date").inputValue()) === localDate(2), "管理窗口双击日期新建事件并预填日期");
   check((await page.locator(".modal-form").evaluate((el) => getComputedStyle(el).borderRadius)) === "12px", "弹窗圆角统一为 12px");
+  const evDialog = page.locator(".ev-modal");
+  const evLabelledBy = await evDialog.getAttribute("aria-labelledby");
+  const evHeadingId = await evDialog.locator("h3").getAttribute("id");
+  check(!!evLabelledBy && evLabelledBy === evHeadingId && evHeadingId.startsWith("modal-title-"), "编辑事件弹窗自动补充 aria-labelledby");
+  check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("in-title")), "弹窗优先聚焦 data-autofocus 元素");
   await page.click('.modal-form [data-v="cancel"]');
   await page.waitForSelector(".modal-form", { state: "detached" });
 
@@ -225,6 +236,33 @@ try {
   check((await page.locator(".ai-modal").textContent()).includes("标准"), "AI 智能增强弹窗显示当前模式");
   check((await page.locator(".ai-modal").evaluate((el) => Math.round(el.getBoundingClientRect().width))) === 520, "AI 弹窗宽度 520px");
   check((await page.locator(".ai-history-empty").textContent()).includes("还没有操作记录"), "空操作记录提示简短");
+  const aiLabelledBy = await page.locator(".ai-modal").getAttribute("aria-labelledby");
+  const aiHeadingId = await page.locator(".ai-modal h3").getAttribute("id");
+  check(!!aiLabelledBy && aiLabelledBy === aiHeadingId && aiHeadingId.startsWith("modal-title-"), "AI 智能增强弹窗自动补充 aria-labelledby");
+  check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("in-ai-text")), "AI 弹窗优先聚焦 data-autofocus 输入框");
+  let tabTrapped = true;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press("Tab");
+    const inside = await page.evaluate(() => !!document.activeElement?.closest(".ai-modal"));
+    if (!inside) {
+      tabTrapped = false;
+      break;
+    }
+  }
+  check(tabTrapped, "Tab 焦点在弹窗内循环");
+  let shiftTabTrapped = true;
+  for (let i = 0; i < 10; i++) {
+    await page.keyboard.press("Shift+Tab");
+    const inside = await page.evaluate(() => !!document.activeElement?.closest(".ai-modal"));
+    if (!inside) {
+      shiftTabTrapped = false;
+      break;
+    }
+  }
+  check(shiftTabTrapped, "Shift+Tab 焦点在弹窗内循环");
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("Tab");
+  check(await page.evaluate(() => !!document.activeElement?.closest(".ai-modal")), "焦点逃逸到 body 后 Tab 回到弹窗内");
   await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
   await page.click('.ai-modal [data-v="go"]');
   await page.waitForSelector(".ai-plan:not(.hidden)");
@@ -311,6 +349,31 @@ try {
   const restoredEv = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "项目评审"));
   check(!!restoredEv && restoredEv.date === localDate(1) && restoredEv.start_time === "14:00", "撤回后还原移动前的事件");
   await page.click('.ai-modal [data-v="cancel"]');
+  await page.waitForSelector(".ai-modal", { state: "detached" });
+
+  // AI 智能增强：生成计划后修改指令，旧计划作废且不能确认执行
+  await page.click('[data-act="ai-new"]');
+  await page.waitForSelector(".ai-modal");
+  await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
+  await page.click('.ai-modal [data-v="go"]');
+  await page.waitForSelector(".ai-plan:not(.hidden)");
+  check(await page.locator(".ai-confirm").isVisible(), "生成计划后显示确认执行按钮");
+  await page.fill(".in-ai-text", "后天上午9点体检 2小时，提前1天提醒");
+  await page.waitForTimeout(100);
+  check(await page.locator(".ai-plan").isHidden(), "修改指令后隐藏旧计划");
+  check(await page.locator(".ai-confirm").isHidden(), "修改指令后隐藏确认执行按钮");
+  check((await page.locator('.ai-modal [data-v="go"]').textContent()).trim() === "生成计划", "修改指令后生成按钮恢复为生成计划");
+  check((await page.locator(".ai-err").textContent()).includes("指令已修改，请重新生成计划"), "修改指令后提示重新生成计划");
+  const beforeInvalidCount = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.length);
+  await page.locator(".ai-confirm").evaluate((el) => el.click());
+  await page.waitForTimeout(300);
+  const afterInvalidCount = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.length);
+  check(afterInvalidCount === beforeInvalidCount, "旧计划作废后无法确认执行");
+  await page.click(".ai-example >> nth=0");
+  await page.waitForTimeout(200);
+  const afterExampleCount = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.length);
+  check(afterExampleCount === beforeInvalidCount, "示例按钮只填输入框不触发执行");
+  await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
 
   // AI 智能增强关键路径：失败回滚、失败留痕、撤回顺序、重复撤回报错、保存设置校验
@@ -446,11 +509,44 @@ try {
     let localOk = false;
     try {
       const saved = await invoke("save_settings", {
-        settings: { ...cur, ai: { ...cur.ai, base_url: "http://localhost:8080/v1" } },
+        settings: {
+          ...cur,
+          ai: { ...cur.ai, base_url: "http://localhost:8080/v1", model: "my-model", api_key: "sk-test" },
+        },
       });
       localOk = saved.ai.base_url === "http://localhost:8080/v1";
     } catch {
       localOk = false;
+    }
+    let missingKeyErr = "";
+    let missingModelErr = "";
+    let emptyHotkeyErr = "";
+    try {
+      await invoke("save_settings", {
+        settings: {
+          ...cur,
+          ai: { ...cur.ai, base_url: "https://api.example.com/v1", model: "my-model", api_key: "" },
+        },
+      });
+    } catch (e) {
+      missingKeyErr = String(e && e.message ? e.message : e);
+    }
+    try {
+      await invoke("save_settings", {
+        settings: {
+          ...cur,
+          ai: { ...cur.ai, base_url: "https://api.example.com/v1", model: "", api_key: "sk-test" },
+        },
+      });
+    } catch (e) {
+      missingModelErr = String(e && e.message ? e.message : e);
+    }
+    try {
+      await invoke("save_settings", {
+        settings: { ...cur, hotkey_toggle_calendar: "   " },
+      });
+    } catch (e) {
+      emptyHotkeyErr = String(e && e.message ? e.message : e);
     }
     await invoke("save_settings", {
       settings: { ...cur, ai: { ...cur.ai, base_url: "", model: "", api_key: "", mode: "standard" } },
@@ -468,6 +564,9 @@ try {
         sameName[0].notes === "原来",
       baseErr,
       localOk,
+      missingKeyErr,
+      missingModelErr,
+      emptyHotkeyErr,
     };
   });
   check(undoResult.applyRemoved && undoResult.undoMsg1.includes("已撤回 2 项操作") && undoResult.restored1, "撤回按逆序还原先 update 再 delete 的事件");
@@ -475,6 +574,15 @@ try {
   check(undoResult.dupMsg === "这条记录已经撤回过了", "重复撤回返回明确错误提示");
   check(undoResult.baseErr.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 保存设置拒绝 http://example.com");
   check(undoResult.localOk, "mock 保存设置允许 http://localhost");
+  check(
+    undoResult.missingKeyErr === "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型",
+    "mock 自定义接口缺密钥报错与 Rust 一致",
+  );
+  check(
+    undoResult.missingModelErr === "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型",
+    "mock 自定义接口缺模型报错与 Rust 一致",
+  );
+  check(undoResult.emptyHotkeyErr === "热键不能为空", "mock 空热键报错与 Rust 一致");
 
   // 5. 挂件窗口
   const wctx = await browser.newContext({ viewport: { width: 340, height: 440 } });
@@ -559,6 +667,15 @@ try {
   await settings.waitForTimeout(300);
   const hotkey = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.hotkey_toggle_calendar);
   check(hotkey === "Ctrl+Alt+K", "修改全局热键");
+  await settings.fill(".in-hotkey", "   ");
+  await settings.click('[data-act="save-hotkey"]');
+  await settings.waitForTimeout(150);
+  check((await settings.locator("#app-toast").textContent()).includes("热键不能为空"), "设置页空热键提示");
+  check(
+    (await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.hotkey_toggle_calendar)) === "Ctrl+Alt+K",
+    "空热键不覆盖原热键",
+  );
+  await settings.fill(".in-hotkey", "Ctrl+Alt+K");
   await settings.evaluate(() => document.getElementById("app-toast")?.remove());
   await settings.screenshot({ path: join(SHOTS, "05-settings.png") });
 
@@ -595,12 +712,31 @@ try {
   check((await settings.locator("#app-toast").textContent()).includes("为了安全，AI 智能增强接口地址请使用 https://"), "设置页拒绝 http://example.com 接口地址");
   check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "", "非法接口地址不会保存");
   await settings.fill("#ai-base", "http://localhost:8080/v1");
+  await settings.fill("#ai-model", "my-model");
+  await settings.fill("#ai-key", "sk-test");
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(250);
   check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "http://localhost:8080/v1", "设置页允许 http://localhost 接口地址");
-  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-base", "https://api.example.com/v1");
+  await settings.fill("#ai-key", "");
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(250);
+  check((await settings.locator("#app-toast").textContent()).includes("自定义接口地址时必须填写自己的 API 密钥"), "设置页拒绝自定义接口缺密钥");
+  await settings.fill("#ai-key", "sk-test");
+  await settings.fill("#ai-model", "");
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(250);
+  check((await settings.locator("#app-toast").textContent()).includes("自定义接口地址时请填写模型名"), "设置页拒绝自定义接口缺模型");
+  check(
+    (await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "http://localhost:8080/v1",
+    "自定义接口校验失败不覆盖已保存设置",
+  );
+  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click('[data-act="save-ai"]');
+  await settings.waitForTimeout(250);
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "", "清空接口地址恢复内置模型");
 
   await settings.click('.tab[data-tab="data"]');
   await settings.waitForSelector(".stat-grid");
