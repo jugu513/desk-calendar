@@ -36,7 +36,7 @@ pub fn effective_model(ai: &AiSettings) -> Result<String, String> {
     } else if is_builtin(ai) {
         Ok(BUILTIN_MODEL.to_string())
     } else {
-        Err("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型".into())
+        Err("自定义接口地址时请填写模型名（使用内置模型请留空地址）".into())
     }
 }
 
@@ -47,7 +47,7 @@ pub fn effective_key(ai: &AiSettings) -> Result<String, String> {
     } else if is_builtin(ai) {
         Ok(builtin_key())
     } else {
-        Err("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型".into())
+        Err("自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）".into())
     }
 }
 
@@ -67,7 +67,7 @@ pub fn wrap_data(content: &str) -> String {
     format!("<data>\n{safe}\n</data>")
 }
 
-/// 规范化 AI 智能增强模式：fast / standard / precise，其余回退 standard。
+/// 规范化 智能增强模式：fast / standard / precise，其余回退 standard。
 pub fn valid_mode(m: &str) -> String {
     match m.trim() {
         "fast" => "fast".into(),
@@ -89,7 +89,7 @@ pub fn mode_label(m: &str) -> &'static str {
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
@@ -400,10 +400,10 @@ where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     if options.is_empty() {
-        return Err("AI 智能增强没有可选的操作选项".into());
+        return Err("智能增强没有可选的操作选项".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_attempts = choose_max_attempts(&mode);
@@ -427,11 +427,11 @@ where
         user = format!("{user}\n上次输出不合要求，只能输出以下代号之一：{keys}");
     }
     Err(format!(
-        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+        "智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
     ))
 }
 
-/// 用 chat 调 choose_with，真正请求 AI 智能增强。
+/// 用 chat 调 choose_with，真正请求 智能增强。
 pub fn run_choose(
     ai: &AiSettings,
     question: &str,
@@ -456,7 +456,7 @@ where
     V: Fn(&str) -> Result<(), String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_gen = plan_max_generations(&mode);
@@ -489,9 +489,9 @@ where
     }
     if plan.is_empty() {
         return Err(if last_err.is_empty() {
-            "AI 智能增强没有返回可执行的计划，请换个说法再试".into()
+            "智能增强没有返回可执行的计划，请换个说法再试".into()
         } else {
-            format!("AI 智能增强没有返回可执行的计划（{last_err}），请换个说法再试")
+            format!("智能增强没有返回可执行的计划（{last_err}），请换个说法再试")
         });
     }
     if mode == "fast" {
@@ -553,7 +553,7 @@ where
     plan_with_validate(ai, system, user, |_| Ok(()), call)
 }
 
-/// 用 chat 调 plan_with，真正请求 AI 智能增强。
+/// 用 chat 调 plan_with，真正请求 智能增强。
 pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
     plan_with_validate(ai, system, user, |_| Ok(()), |s, u| chat(ai, s, u))
 }
@@ -606,12 +606,12 @@ mod tests {
         let err = effective_key(&ai).unwrap_err();
         assert_eq!(
             err,
-            "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型"
+            "自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）"
         );
         let err = effective_model(&ai).unwrap_err();
         assert_eq!(
             err,
-            "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型"
+            "自定义接口地址时请填写模型名（使用内置模型请留空地址）"
         );
         // chat 会优先报密钥错误，不会把内置密钥发给自定义地址
         let err = chat(&ai, "s", "u").unwrap_err();
@@ -873,7 +873,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = plan_with(&ai, "sys", "开会", |_s, _u| panic!("未开启不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
+        assert_eq!(err, "智能增强未开启，请先到设置里开启");
         assert!(err.contains("未开启"));
     }
 
@@ -916,7 +916,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = run_plan(&ai, "sys", "user").unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
+        assert_eq!(err, "智能增强未开启，请先到设置里开启");
     }
 
     const OP_OPTIONS: [(&str, &str); 4] = [
@@ -991,7 +991,7 @@ mod tests {
             })
             .unwrap_err();
             assert_eq!(calls.get(), expect_calls, "mode={mode}");
-            assert!(err.contains("AI 智能增强没有按要求输出选项"), "err={err}");
+            assert!(err.contains("智能增强没有按要求输出选项"), "err={err}");
             assert!(err.contains("只能选：create / update / move / delete"), "err={err}");
             assert!(err.contains("请重试或换精准模式"), "err={err}");
         }
@@ -1002,7 +1002,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = choose_with(&ai, "q", &OP_OPTIONS, |_s, _u| panic!("未开启不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
+        assert_eq!(err, "智能增强未开启，请先到设置里开启");
     }
 
     #[test]
@@ -1058,7 +1058,7 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(calls.get(), expect_calls, "mode={mode}");
-            assert!(err.contains("AI 智能增强没有返回可执行的计划"), "err={err}");
+            assert!(err.contains("智能增强没有返回可执行的计划"), "err={err}");
         }
     }
 
@@ -1074,7 +1074,7 @@ mod tests {
             |_s, _u| Ok("create \"开会\" date=2027-01-02".into()),
         )
         .unwrap_err();
-        assert!(err.contains("AI 智能增强没有返回可执行的计划"), "err={err}");
+        assert!(err.contains("智能增强没有返回可执行的计划"), "err={err}");
         assert!(err.contains("第 1 行：不认识的操作"), "err={err}");
     }
 
@@ -1116,6 +1116,6 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = run_plan_checked(&ai, "sys", "user", |_p: &str| Ok(())).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
+        assert_eq!(err, "智能增强未开启，请先到设置里开启");
     }
 }

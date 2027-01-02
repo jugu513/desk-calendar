@@ -129,6 +129,16 @@ pub fn toggle_calendar_internal(app: &AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn save_holidays(app: AppHandle, state: State<'_, AppState>, file: HolidaysFile) -> Result<HolidaysFile, String> {
+    let saved = {
+        let store = lock_store(&state)?;
+        holidays::save_holidays(&store.data_dir, &file)?
+    };
+    let _ = app.emit("holidays-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
 pub fn toggle_calendar(app: AppHandle) -> Result<bool, String> {
     toggle_calendar_internal(&app)
 }
@@ -276,6 +286,17 @@ pub fn export_data(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn export_ics_event(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let store = lock_store(&state)?;
+    store.export_ics_event(&id)
+}
+
+#[tauri::command]
+pub fn parse_holidays_text(text: String) -> Result<HolidaysFile, String> {
+    crate::holidays::parse_holidays(&text)
+}
+
+#[tauri::command]
 pub fn export_ics(state: State<'_, AppState>) -> Result<String, String> {
     let store = lock_store(&state)?;
     let text = store.export_ics_text();
@@ -400,7 +421,7 @@ fn build_plan_system_prompt(
         crate::ai::wrap_data(history_events)
     };
     format!(
-        "你是桌面日程的 AI 智能增强日程规划助手。当前本地时间：{} {} {}。\n\
+        "你是桌面日程的 智能增强日程规划助手。当前本地时间：{} {} {}。\n\
 {}\n\
 请把用户需求转成日程操作计划，只输出 DSL 操作，每行一个操作，不要解释，不要 Markdown 代码块。\n\
 DSL 语法：每行 `op 位置参数 \"带空格\" key=value key=\"值\"`，字符串用双引号，支持 \\\" \\\\ \\n \\t 转义，# 开头为注释。\n\
@@ -519,7 +540,7 @@ pub async fn ai_plan_calendar(state: State<'_, AppState>, instruction: String) -
         Ok(plan)
     })
     .await
-    .map_err(|e| format!("AI 智能增强调用失败: {e}"))??;
+    .map_err(|e| format!("智能增强调用失败: {e}"))??;
     Ok(plan)
 }
 

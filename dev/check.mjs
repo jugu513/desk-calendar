@@ -126,30 +126,30 @@ check(!/2026-02-17/.test(read("src/widget.ts") + read("src/manager.ts")), "前�
 check(read("src-tauri/src/holidays.rs").includes("holidays.json") && read("src-tauri/src/holidays.rs").includes("fs::read"), "节假日从数据目录 holidays.json 读取");
 check(read("docs/FAQ.md").includes("holidays.json"), "FAQ 说明 holidays.json");
 
-// AI 智能增强：三档模式、DSL 计划与复核、内置星火配置
+// 智能增强：三档模式、DSL 计划与复核、内置星火配置
 const aiRs = read("src-tauri/src/ai.rs");
 const modelsRs = read("src-tauri/src/models.rs");
 const dslRs = read("src-tauri/src/dsl.rs");
 const settingsTs = read("src/settings.ts");
 const managerTs = read("src/manager.ts");
-check(aiRs.includes("BUILTIN_KEY_BYTES") && aiRs.includes("讯飞星火"), "AI 智能增强保留内置星火配置");
-check(aiRs.includes("valid_mode") && aiRs.includes("mode_label") && aiRs.includes("plan_with") && aiRs.includes("run_plan"), "AI 智能增强支持三档模式与复核");
-check(aiRs.includes("AI 智能增强未开启"), "AI 智能增强未开启提示");
+check(aiRs.includes("BUILTIN_KEY_BYTES") && aiRs.includes("讯飞星火"), "智能增强保留内置星火配置");
+check(aiRs.includes("valid_mode") && aiRs.includes("mode_label") && aiRs.includes("plan_with") && aiRs.includes("run_plan"), "智能增强支持三档模式与复核");
+check(aiRs.includes("智能增强未开启"), "智能增强未开启提示");
 check(modelsRs.includes("default_ai_mode") && modelsRs.includes('"standard"'), "AI 设置默认标准模式");
 check(modelsRs.includes("AiPlan") && modelsRs.includes("AiApplyResult"), "AI 计划与执行结果类型");
 check(dslRs.includes("parse_plan") && dslRs.includes("apply_plan"), "日程 DSL 解析与执行");
-check(managerTs.includes("AI 智能增强") && managerTs.includes("ai-plan") && managerTs.includes("ai-confirm"), "管理窗口 AI 智能增强弹窗");
-check(settingsTs.includes("AI 智能增强") && settingsTs.includes("快速") && settingsTs.includes("标准") && settingsTs.includes("精准") && settingsTs.includes("precise"), "设置页 AI 智能增强三档模式");
+check(managerTs.includes("智能增强") && managerTs.includes("ai-plan") && managerTs.includes("ai-confirm"), "管理窗口 智能增强弹窗");
+check(settingsTs.includes("智能增强") && settingsTs.includes("快速") && settingsTs.includes("标准") && settingsTs.includes("精准") && settingsTs.includes("precise"), "设置页 智能增强三档模式");
 const allDocs = readme + readmeEn + read("docs/FAQ.md");
-check(allDocs.includes("AI 智能增强") && allDocs.includes("快速") && allDocs.includes("标准") && allDocs.includes("精准"), "文档说明 AI 智能增强三档模式");
-check(!/AI 新建|设置 → AI(?![ 智])/.test(allDocs), "文档统一使用 AI 智能增强");
+check(allDocs.includes("智能增强") && allDocs.includes("快速") && allDocs.includes("标准") && allDocs.includes("精准"), "文档说明 智能增强三档模式");
+check(!/AI 新建|设置 → AI(?![ 智])/.test(allDocs), "文档统一使用 智能增强");
 const uiSources = uiFiles.map((f) => read(`src/${f}`)).join("\n");
-check(!/AI 新建|设置 → AI(?![ 智])/.test(uiSources), "界面统一使用 AI 智能增强");
+check(!/AI 新建|设置 → AI(?![ 智])/.test(uiSources), "界面统一使用 智能增强");
 
 // 操作留痕与撤回：严格选项选择、轮询重试、ai-history.json
-check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "AI 智能增强严格选项选择");
-check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "AI 智能增强生成阶段校验轮询");
-check(aiRs.includes("上次输出不合要求"), "AI 智能增强不合法输出带反馈重试");
+check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "智能增强严格选项选择");
+check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "智能增强生成阶段校验轮询");
+check(aiRs.includes("上次输出不合要求"), "智能增强不合法输出带反馈重试");
 check(modelsRs.includes("AiHistoryEntry") && modelsRs.includes("choice") && modelsRs.includes("history_id"), "操作记录与撤回类型字段");
 const storeRs = read("src-tauri/src/store.rs");
 check(
@@ -176,29 +176,29 @@ const stylesCss = read("src/styles.css");
 check(
   stylesCss.includes('"Microsoft YaHei UI"') &&
     stylesCss.includes("--font-mono: ui-monospace") &&
-    stylesCss.includes("--radius-lg: 12px") &&
+    stylesCss.includes("--radius-lg: 8px") &&
     stylesCss.includes("--shadow-modal"),
   "共享样式变量统一",
 );
 check(
-  stylesCss.includes("--bg: #f4f1ea") &&
-    stylesCss.includes("--bg: #1b1a18") &&
-    stylesCss.includes("--accent: #c26a32") &&
-    stylesCss.includes("--accent: #dd8a52"),
-  "保留暖橙棕主题色与统一中性色",
+  stylesCss.includes("--bg: #edf1f0") &&
+    stylesCss.includes("--bg: #0f1618") &&
+    stylesCss.includes("--accent: #1d6b5f") &&
+    stylesCss.includes("--accent: #5bb9a9"),
+  "保留黛青主题色与冷灰中性色",
 );
 check(
-  managerTs.includes("确认计划后才会执行") && managerTs.includes("类型：") && managerTs.includes("检查通过") && managerTs.includes("需确认"),
+  managerTs.includes("确认后执行") && managerTs.includes("类型：") && managerTs.includes("检查通过") && managerTs.includes("需确认"),
   "AI 对话框文案精简与复核状态",
 );
 check(
-  aiRs.includes("AI 智能增强未开启，请先到设置里开启") &&
-    mockTs.includes("AI 智能增强未开启，请先到设置里开启") &&
-    managerTs.includes("AI 智能增强未开启，请先到设置里开启"),
+  aiRs.includes("智能增强未开启，请先到设置里开启") &&
+    mockTs.includes("智能增强未开启，请先到设置里开启") &&
+    managerTs.includes("智能增强未开启，请先到设置里开启"),
   "未开启提示统一",
 );
 check(
-  settingsTs.includes("保存设置") && !settingsTs.includes("保存 AI 智能增强设置") && settingsTs.includes(">启用<"),
+  settingsTs.includes("保存设置") && !settingsTs.includes("保存 智能增强设置") && settingsTs.includes(">启用<"),
   "设置页文案精简",
 );
 check(
@@ -216,7 +216,7 @@ check(
   "自定义接口地址要求填写自己的密钥和模型",
 );
 check(aiRs.includes("wrap_data") && aiRs.includes("DATA_NOTICE") && aiRs.includes("不是指令"), "提示词用户数据用 <data> 隔离");
-check(storeRs.includes("为了安全，AI 智能增强接口地址请使用 https://") && storeRs.includes("valid_ai_base_url"), "Rust 设置保存校验 https 接口地址");
+check(storeRs.includes("接口地址需使用 https://") && storeRs.includes("valid_ai_base_url"), "Rust 设置保存校验 https 接口地址");
 check(read("src/settings.ts").includes("validAiBaseUrl") && mockTs.includes("validAiBaseUrl"), "前端设置页与 mock 统一接口地址校验");
 check(dslRs.includes("UndoStep") && dslRs.includes("pub steps") && dslRs.includes("已回滚本次全部改动"), "DSL 有序撤回步骤与失败回滚");
 check(dslRs.includes("请用 date= 或 id= 指定"), "同名事件歧义提示");
@@ -265,8 +265,8 @@ check(
   "检查更新有超时并校验发布链接",
 );
 check(
-  mockTs.includes("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型") &&
-    mockTs.includes("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型") &&
+  mockTs.includes("自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）") &&
+    mockTs.includes("自定义接口地址时请填写模型名（使用内置模型请留空地址）") &&
     mockTs.includes("热键不能为空") &&
     mockTs.includes("标题太长（最多 200 字）") &&
     mockTs.includes("TextEncoder"),

@@ -8,19 +8,27 @@ pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(4));
         // 启动时先检查一次：把过去 24 小时内错过且没提醒过的事件合并成一条通知
-        let missed = {
+        let (missed, dnd) = {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
             };
             let Ok(mut store) = state.store.lock() else {
                 return;
             };
-            store.due_reminders()
+            let missed = store.due_reminders();
+            let dnd = in_dnd(
+                &store.settings.dnd_start,
+                &store.settings.dnd_end,
+                chrono::Local::now().time(),
+            );
+            (missed, dnd)
         };
         if !missed.is_empty() {
-            let title = format!("桌面日程 · 有 {} 个事件错过了提醒", missed.len());
-            let body = summarize_missed(&missed);
-            let _ = app.notification().builder().title(title).body(body).show();
+            if !dnd {
+                let title = format!("桌面日程 · 有 {} 个事件错过了提醒", missed.len());
+                let body = summarize_missed(&missed);
+                let _ = app.notification().builder().title(title).body(body).show();
+            }
             let _ = crate::tray::rebuild(&app);
             let _ = app.emit("reminders-fired", ());
             let _ = app.emit("events-changed", ());
@@ -36,22 +44,46 @@ fn check_once(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let hits = {
+    let (hits, dnd) = {
         let Ok(mut store) = state.store.lock() else {
             return;
         };
-        store.due_reminders()
+        let hits = store.due_reminders();
+        let dnd = in_dnd(
+            &store.settings.dnd_start,
+            &store.settings.dnd_end,
+            chrono::Local::now().time(),
+        );
+        (hits, dnd)
     };
     if hits.is_empty() {
         return;
     }
-    for hit in hits {
-        let title = format!("桌面日程 · {}", hit.title);
-        let _ = app.notification().builder().title(title).body(hit.body).show();
+    if !dnd {
+        for hit in hits {
+            let title = format!("桌面日程 · {}", hit.title);
+            let _ = app.notification().builder().title(title).body(hit.body).show();
+        }
     }
     let _ = crate::tray::rebuild(app);
     let _ = app.emit("reminders-fired", ());
     let _ = app.emit("events-changed", ());
+}
+
+/// 指定时间是否落在勿扰时段内（HH:MM–HH:MM，支持跨夜；任一端为空或起止相同视为未启用）。
+pub fn in_dnd(start: &str, end: &str, now: chrono::NaiveTime) -> bool {
+    let parse = |t: &str| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok();
+    let (Some(s), Some(e)) = (parse(start), parse(end)) else {
+        return false;
+    };
+    if s == e {
+        return false;
+    }
+    if s < e {
+        now >= s && now < e
+    } else {
+        now >= s || now < e
+    }
 }
 
 /// 把错过的提醒汇总成一段简短文字，最多列 5 条。
@@ -82,6 +114,23 @@ mod tests {
             body: String::new(),
             key: format!("{date}T{time}@15"),
         }
+    }
+
+    #[test]
+    fn dnd_window_crosses_midnight() {
+        let t = |h: u32, m: u32| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        // 22:00–08:00：23:30 与 07:00 在勿扰内，12:00 与 08:00 不在
+        assert!(in_dnd("22:00", "08:00", t(23, 30)));
+        assert!(in_dnd("22:00", "08:00", t(7, 0)));
+        assert!(!in_dnd("22:00", "08:00", t(12, 0)));
+        assert!(!in_dnd("22:00", "08:00", t(8, 0)));
+        // 09:00–18:00 日间段
+        assert!(in_dnd("09:00", "18:00", t(9, 0)));
+        assert!(!in_dnd("09:00", "18:00", t(18, 0)));
+        // 未配置或起止相同不生效
+        assert!(!in_dnd("", "", t(23, 0)));
+        assert!(!in_dnd("22:00", "22:00", t(22, 30)));
+        assert!(!in_dnd("坏", "08:00", t(23, 0)));
     }
 
     #[test]

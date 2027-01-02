@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,8 +89,8 @@ try {
     };
   });
   check(baseStyles.font.includes("Microsoft YaHei UI"), "统一字体栈");
-  check(baseStyles.btnHeight === "32px" && baseStyles.btnRadius === "8px", "按钮统一高度与圆角");
-  check(baseStyles.cardRadius === "10px", "卡片圆角统一");
+  check(baseStyles.btnHeight === "32px" && baseStyles.btnRadius === "6px", "按钮统一高度与圆角");
+  check(baseStyles.cardRadius === "6px", "卡片圆角统一");
 
   // 1. 管理窗口：月历、选中日事件、未来 7 天、农历
   check((await page.locator(".cal-grid .cal-cell").count()) === 42, "管理窗口渲染 6x7 月历格子");
@@ -108,11 +108,55 @@ try {
   await page.evaluate(() => document.getElementById("app-toast")?.remove());
   await page.screenshot({ path: join(SHOTS, "02-manager.png") });
 
+  // 0.1.1 周视图
+  await page.click('[data-act="view-week"]');
+  await page.waitForSelector(".wk-body");
+  check((await page.locator(".wk-col").count()) === 7, "周视图 7 列");
+  check((await page.locator(".wk-cell").count()) === 168, "周视图 24 小时格");
+  const wkToday = await page.locator(".wk-day.today").getAttribute("data-date");
+  await page.click(`.wk-cell[data-date="${wkToday}"][data-hour="10"]`);
+  await page.waitForSelector(".modal-form");
+  check((await page.locator(".in-start").inputValue()) === "10:00", "周视图点击时间格预填开始时间");
+  await page.click('.modal-form [data-v="cancel"]');
+  await page.waitForSelector(".modal-form", { state: "detached" });
+  // 0.1.1 周视图工作时间范围
+  await page.click('[data-act="toggle-work"]');
+  await page.waitForSelector('.wk-cell[data-hour="8"]');
+  check((await page.locator(".wk-cell").count()) === 98, "周视图工作时间 14 小时 × 7 列");
+  check((await page.locator('.wk-cell[data-hour="7"]').count()) === 0 && (await page.locator('.wk-cell[data-hour="22"]').count()) === 0, "只在 8:00–22:00 显示时间格");
+  check((await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.week_work_only)) === true, "工作时间开关写入设置");
+  await page.click('[data-act="toggle-work"]');
+  await page.waitForSelector('.wk-cell[data-hour="0"]');
+  check((await page.locator(".wk-cell").count()) === 168, "切回全天 24 小时");
+
+  // 0.1.1 年视图与打印
+  await page.click('[data-act="view-year"]');
+  await page.waitForSelector(".ym-months");
+  check((await page.locator(".ym-month").count()) === 12, "年视图 12 个月");
+  check((await page.locator(".ym-day.has-ev").count()) >= 1, "年视图标记有事件的日子");
+  const ymToday = await page.locator(".ym-day.today").getAttribute("data-date");
+  await page.click(`.ym-day[data-date="${ymToday}"]`);
+  await page.waitForSelector(".cal-grid");
+  check((await page.locator(".cal-cell.selected").getAttribute("data-date")) === ymToday, "年视图点日期回到月视图并选中该日");
+  await page.evaluate(() => {
+    window.__printed = 0;
+    window.print = () => {
+      window.__printed += 1;
+    };
+  });
+  await page.click('[data-act="print-cal"]');
+  check((await page.evaluate(() => window.__printed)) === 1, "打印按钮调起打印");
+
+  await page.click('[data-act="view-week"]');
+  await page.waitForSelector(".wk-body");
+  await page.click('[data-act="view-month"]');
+  await page.waitForSelector(".cal-grid");
+
   // 管理窗口双击日期新建事件
   await page.dblclick(`.cal-cell[data-date="${localDate(2)}"]`);
   await page.waitForSelector(".modal-form");
   check((await page.locator(".in-date").inputValue()) === localDate(2), "管理窗口双击日期新建事件并预填日期");
-  check((await page.locator(".modal-form").evaluate((el) => getComputedStyle(el).borderRadius)) === "12px", "弹窗圆角统一为 12px");
+  check((await page.locator(".modal-form").evaluate((el) => getComputedStyle(el).borderRadius)) === "8px", "弹窗圆角统一为 8px");
   const evDialog = page.locator(".ev-modal");
   const evLabelledBy = await evDialog.getAttribute("aria-labelledby");
   const evHeadingId = await evDialog.locator("h3").getAttribute("id");
@@ -182,15 +226,31 @@ try {
   await page.waitForSelector(".ev-item");
   const allCount = await page.locator(".ev-item").count();
   check(allCount >= 6, `事件页列出全部事件（${allCount}）`);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
+  await page.keyboard.press("Control+f");
+  check(await page.evaluate(() => document.activeElement?.id === "event-search"), "Ctrl+F 聚焦搜索框");
+  await page.fill("#event-search", "房东");
+  await page.waitForTimeout(450);
+  check((await page.locator(".ev-item").count()) === 1, "搜索命中备注");
+  check(((await page.locator(".ev-notes mark").first().textContent()) || "") === "房东", "备注命中高亮");
   await page.fill("#event-search", "评审");
   await page.waitForTimeout(450);
   check((await page.locator(".ev-item").count()) === 1, "搜索命中 1 个事件");
   check((await page.locator(".ev-item strong").first().textContent()) === "项目评审", "搜索结果正确");
+  check((await page.locator(".ev-group").count()) === 1, "搜索结果按日期分组");
+  check(((await page.locator(".ev-item strong mark").first().textContent()) || "") === "评审", "标题命中高亮");
   await page.evaluate(() => document.getElementById("app-toast")?.remove());
   await page.screenshot({ path: join(SHOTS, "03-events.png") });
   await page.fill("#event-search", "");
   await page.waitForTimeout(450);
   check((await page.locator(".ev-item").count()) === allCount, "清空搜索恢复全部事件");
+
+  // 0.1.1 单事件导出 .ics
+  const icsDlPromise = page.waitForEvent("download");
+  await page.locator('.ev-item .icon-btn[data-act="export-ics"]').first().click();
+  const icsDl = await icsDlPromise;
+  check(icsDl.suggestedFilename().endsWith(".ics"), "事件行可导出单个 .ics");
+  await page.waitForTimeout(200);
 
   // 分类筛选
   check((await page.locator(".ev-filters .filter-chip").count()) >= 4, "事件页显示分类筛选");
@@ -204,7 +264,7 @@ try {
   await page.waitForTimeout(200);
   check((await page.locator(".ev-item").count()) === allCount, "切回「全部」分类");
 
-  // AI 智能增强：严格选型 → 生成计划 → 复核授权 → 确认执行 → 操作记录 → 撤回
+  // 智能增强：严格选型 → 生成计划 → 复核授权 → 确认执行 → 操作记录 → 撤回
   const aiOffMsg = await page.evaluate(async () => {
     const key = "deskcalendar-mock-v1";
     const raw = JSON.parse(localStorage.getItem(key));
@@ -223,22 +283,22 @@ try {
     }
     return msg;
   });
-  check(aiOffMsg.includes("AI 智能增强未开启，请先到设置里开启"), "未开启提示文案统一");
+  check(aiOffMsg.includes("智能增强未开启，请先到设置里开启"), "未开启提示文案统一");
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
-  check((await page.locator(".ai-modal").getAttribute("role")) === "dialog" && (await page.locator(".ai-modal").getAttribute("aria-modal")) === "true", "AI 智能增强弹窗带 dialog / aria-modal 属性");
+  check((await page.locator(".ai-modal").getAttribute("role")) === "dialog" && (await page.locator(".ai-modal").getAttribute("aria-modal")) === "true", "智能增强弹窗带 dialog / aria-modal 属性");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
-  check((await page.locator(".ai-modal").count()) === 0, "AI 智能增强弹窗按 Escape 关闭");
+  check((await page.locator(".ai-modal").count()) === 0, "智能增强弹窗按 Escape 关闭");
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
-  check((await page.locator(".ai-modal h3").textContent()).includes("AI 智能增强"), "AI 智能增强弹窗标题");
-  check((await page.locator(".ai-modal").textContent()).includes("标准"), "AI 智能增强弹窗显示当前模式");
+  check((await page.locator(".ai-modal h3").textContent()).includes("智能增强"), "智能增强弹窗标题");
+  check((await page.locator(".ai-modal").textContent()).includes("标准"), "智能增强弹窗显示当前模式");
   check((await page.locator(".ai-modal").evaluate((el) => Math.round(el.getBoundingClientRect().width))) === 520, "AI 弹窗宽度 520px");
   check((await page.locator(".ai-history-empty").textContent()).includes("还没有操作记录"), "空操作记录提示简短");
   const aiLabelledBy = await page.locator(".ai-modal").getAttribute("aria-labelledby");
   const aiHeadingId = await page.locator(".ai-modal h3").getAttribute("id");
-  check(!!aiLabelledBy && aiLabelledBy === aiHeadingId && aiHeadingId.startsWith("modal-title-"), "AI 智能增强弹窗自动补充 aria-labelledby");
+  check(!!aiLabelledBy && aiLabelledBy === aiHeadingId && aiHeadingId.startsWith("modal-title-"), "智能增强弹窗自动补充 aria-labelledby");
   check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("in-ai-text")), "AI 弹窗优先聚焦 data-autofocus 输入框");
   let tabTrapped = true;
   for (let i = 0; i < 15; i++) {
@@ -272,19 +332,19 @@ try {
     return { radius: cs.borderRadius, bg: cs.backgroundColor, overflow: cs.overflowY, maxHeight: cs.maxHeight };
   });
   check(
-    planStyle.radius === "8px" && planStyle.bg === "rgb(241, 237, 228)" && planStyle.overflow === "auto" && planStyle.maxHeight === "200px",
+    planStyle.radius === "6px" && planStyle.bg === "rgb(231, 237, 235)" && planStyle.overflow === "auto" && planStyle.maxHeight === "200px",
     "AI 计划区样式统一",
   );
-  check(planText.includes("create"), "AI 智能增强生成 DSL 计划");
-  check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "AI 智能增强计划包含标题 / 日期 / 时间");
-  check(planText.includes("remind=15"), "AI 智能增强计划包含提醒");
+  check(planText.includes("create"), "智能增强生成 DSL 计划");
+  check(planText.includes("开会") && planText.includes(localDate(1)) && planText.includes("15:00") && planText.includes("16:00"), "智能增强计划包含标题 / 日期 / 时间");
+  check(planText.includes("remind=15"), "智能增强计划包含提醒");
   const choiceText = await page.locator(".ai-choice").textContent();
-  check(choiceText.includes("类型：新建事件") && choiceText.includes("3 轮"), "AI 智能增强显示类型与含选择尝试的总轮数");
+  check(choiceText.includes("类型：新建事件") && choiceText.includes("3 轮"), "智能增强显示类型与含选择尝试的总轮数");
   const reviewText = await page.locator(".ai-review").textContent();
-  check(reviewText.includes("检查通过") || reviewText.includes("需确认"), "AI 智能增强显示复核结果");
+  check(reviewText.includes("检查通过") || reviewText.includes("需确认"), "智能增强显示复核结果");
   await page.click(".ai-confirm");
   await page.waitForTimeout(500);
-  check(await page.locator(".ai-modal").isVisible(), "AI 智能增强执行成功后对话框保持打开");
+  check(await page.locator(".ai-modal").isVisible(), "智能增强执行成功后对话框保持打开");
   check((await page.locator(".ai-history-item").first().textContent()).includes("开会"), "执行成功后最新操作记录出现在对话框中");
   check(((await page.locator(".ai-history-item").first().getAttribute("class")) || "").includes("highlight"), "执行成功后最新操作记录高亮");
   const histStyle = await page.locator(".ai-history-item").first().evaluate((el) => {
@@ -292,16 +352,16 @@ try {
     return { radius: cs.borderRadius, paddingTop: cs.paddingTop, paddingLeft: cs.paddingLeft, fontSize: cs.fontSize };
   });
   check(
-    histStyle.radius === "10px" && histStyle.paddingTop === "10px" && histStyle.paddingLeft === "12px",
+    histStyle.radius === "6px" && histStyle.paddingTop === "10px" && histStyle.paddingLeft === "12px",
     "操作记录行样式统一",
   );
   await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
   await page.waitForTimeout(200);
   const aiEvent = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "开会"));
-  check(!!aiEvent && aiEvent.date === localDate(1) && aiEvent.start_time === "15:00" && aiEvent.end_time === "16:00", "AI 智能增强确认执行写入事件");
-  check(!!aiEvent && Array.isArray(aiEvent.reminders) && aiEvent.reminders.includes(15), "AI 智能增强确认执行保存提醒");
-  check((await page.locator(".ev-item").allTextContents()).some((t) => t.includes("开会")), "AI 智能增强执行后事件列表出现新事件");
+  check(!!aiEvent && aiEvent.date === localDate(1) && aiEvent.start_time === "15:00" && aiEvent.end_time === "16:00", "智能增强确认执行写入事件");
+  check(!!aiEvent && Array.isArray(aiEvent.reminders) && aiEvent.reminders.includes(15), "智能增强确认执行保存提醒");
+  check((await page.locator(".ev-item").allTextContents()).some((t) => t.includes("开会")), "智能增强执行后事件列表出现新事件");
 
   // 操作记录出现，点击撤回后新建事件被移除
   await page.click('[data-act="ai-new"]');
@@ -331,16 +391,16 @@ try {
   await page.click('.ai-modal [data-v="go"]');
   await page.waitForSelector(".ai-plan:not(.hidden)");
   const movePlan = await page.locator(".ai-plan").textContent();
-  check(movePlan.includes("move"), "AI 智能增强移动类需求生成 move 计划");
-  check((await page.locator(".ai-choice").textContent()).includes("类型：移动日期/时间"), "AI 智能增强移动类需求严格选型");
+  check(movePlan.includes("move"), "智能增强移动类需求生成 move 计划");
+  check((await page.locator(".ai-choice").textContent()).includes("类型：移动日期/时间"), "智能增强移动类需求严格选型");
   await page.click(".ai-confirm");
   await page.waitForTimeout(500);
-  check(await page.locator(".ai-modal").isVisible(), "AI 智能增强移动执行成功后对话框保持打开");
+  check(await page.locator(".ai-modal").isVisible(), "智能增强移动执行成功后对话框保持打开");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
   await page.waitForTimeout(200);
   const movedEv = await page.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).events.find((e) => e.title === "项目评审"));
-  check(!!movedEv && movedEv.date === localDate(2) && movedEv.start_time === "16:00", "AI 智能增强移动事件生效");
+  check(!!movedEv && movedEv.date === localDate(2) && movedEv.start_time === "16:00", "智能增强移动事件生效");
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
   await page.waitForSelector(".ai-history-item");
@@ -351,7 +411,7 @@ try {
   await page.click('.ai-modal [data-v="cancel"]');
   await page.waitForSelector(".ai-modal", { state: "detached" });
 
-  // AI 智能增强：生成计划后修改指令，旧计划作废且不能确认执行
+  // 智能增强：生成计划后修改指令，旧计划作废且不能确认执行
   await page.click('[data-act="ai-new"]');
   await page.waitForSelector(".ai-modal");
   await page.fill(".in-ai-text", "明天下午3点开会 1小时，提前15分钟提醒");
@@ -376,7 +436,7 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".ai-modal", { state: "detached" });
 
-  // AI 智能增强关键路径：失败回滚、失败留痕、撤回顺序、重复撤回报错、保存设置校验
+  // 智能增强关键路径：失败回滚、失败留痕、撤回顺序、重复撤回报错、保存设置校验
   const failResult = await page.evaluate(async () => {
     const invoke = window.__deskMockInvoke;
     if (typeof invoke !== "function") return { ok: false, err: "mockInvoke hook missing" };
@@ -572,14 +632,14 @@ try {
   check(undoResult.applyRemoved && undoResult.undoMsg1.includes("已撤回 2 项操作") && undoResult.restored1, "撤回按逆序还原先 update 再 delete 的事件");
   check(undoResult.undoMsg2.includes("已撤回 2 项操作") && undoResult.restored2, "撤回按逆序还原先 delete 再 create 同名的事件");
   check(undoResult.dupMsg === "这条记录已经撤回过了", "重复撤回返回明确错误提示");
-  check(undoResult.baseErr.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 保存设置拒绝 http://example.com");
+  check(undoResult.baseErr.includes("接口地址需使用 https://"), "mock 保存设置拒绝 http://example.com");
   check(undoResult.localOk, "mock 保存设置允许 http://localhost");
   check(
-    undoResult.missingKeyErr === "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型",
+    undoResult.missingKeyErr === "自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）",
     "mock 自定义接口缺密钥报错与 Rust 一致",
   );
   check(
-    undoResult.missingModelErr === "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型",
+    undoResult.missingModelErr === "自定义接口地址时请填写模型名（使用内置模型请留空地址）",
     "mock 自定义接口缺模型报错与 Rust 一致",
   );
   check(undoResult.emptyHotkeyErr === "热键不能为空", "mock 空热键报错与 Rust 一致");
@@ -610,9 +670,9 @@ try {
   const action = await widget.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-action") || "null"));
   check(action && action.type === "new-event" && action.date === localDate(0), "挂件双击日期触发新建事件");
 
-  // 截图（浅色 + 暖纸底色）
+  // 截图（浅色 + 冷纸底色）
   await widget.evaluate(() => {
-    document.body.style.background = "#e9e2d4";
+    document.body.style.background = "#e3e8e6";
   });
   await widget.screenshot({ path: join(SHOTS, "01-widget.png") });
   await widget.close();
@@ -655,6 +715,59 @@ try {
   await settings.waitForSelector(".settings-shell");
   await settings.evaluate(() => localStorage.removeItem("deskcalendar-mock-action"));
   check(await settings.locator(".sw-autostart").isChecked(), "默认开启开机自启");
+  await settings.fill("#hol-new-date", "2027-05-01");
+  await settings.fill("#hol-new-name", "劳动节");
+  await settings.selectOption("#hol-new-off", "1");
+  await settings.click("#hol-add-btn");
+  await settings.waitForTimeout(350);
+  const holAfter = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).holidays);
+  check(holAfter.days["2027-05-01"]?.name === "劳动节" && holAfter.days["2027-05-01"].off === true, "节假日编辑器新增");
+  await settings.selectOption('.hol-row[data-hol-date="2027-05-01"] .hol-off', "0");
+  await settings.waitForTimeout(350);
+  const holEdit = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).holidays);
+  check(holEdit.days["2027-05-01"]?.off === false, "节假日编辑器标记调班");
+  await settings.click('[data-hol-del="2027-05-01"]');
+  await settings.waitForTimeout(350);
+  const holDel = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).holidays);
+  check(!holDel.days["2027-05-01"], "节假日编辑器删除");
+
+  // 0.1.1 节假日导出与导入
+  const holDlPromise = settings.waitForEvent("download");
+  await settings.click('[data-act="export-holidays"]');
+  const holDl = await holDlPromise;
+  check(holDl.suggestedFilename() === "holidays.json", "导出节假日 JSON");
+  const tmpHol = "/tmp/deskcalendar-holidays-test.json";
+  writeFileSync(tmpHol, JSON.stringify({ version: 1, note: "导入测试", days: { "2028-01-01": { name: "元旦", off: true } } }));
+  await settings.setInputFiles("#hol-import-file", tmpHol);
+  await settings.waitForTimeout(450);
+  const holImported = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).holidays);
+  check(holImported.days["2028-01-01"]?.name === "元旦", "导入节假日文件并合并");
+  writeFileSync(tmpHol, "{not json");
+  await settings.setInputFiles("#hol-import-file", tmpHol);
+  await settings.waitForTimeout(350);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("不是有效的节假日文件"), "导入非法节假日文件报错");
+
+  // 0.1.1 提醒提示音与勿扰时段
+  await settings.selectOption("#set-remind-sound", "chime");
+  await settings.waitForTimeout(350);
+  check(
+    (await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.remind_sound)) === "chime",
+    "提醒提示音写入设置",
+  );
+  const setTime = (sel, val) =>
+    settings.locator(sel).evaluate((el, v) => {
+      el.value = v;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }, val);
+  await settings.locator("#set-dnd-start").evaluate((el) => (el.value = "22:00"));
+  await setTime("#set-dnd-end", "08:00");
+  await settings.waitForTimeout(400);
+  const dndSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings);
+  check(dndSaved.dnd_start === "22:00" && dndSaved.dnd_end === "08:00", "勿扰时段写入设置");
+  await setTime("#set-dnd-end", "");
+  await settings.waitForTimeout(400);
+  const dndCleared = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings);
+  check(dndCleared.dnd_start === "" && dndCleared.dnd_end === "", "勿扰时段只填一端会清空");
   await settings.click(".switch");
   await settings.waitForTimeout(200);
   const autostartOff = await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.autostart);
@@ -692,24 +805,24 @@ try {
 
   await settings.click('.tab[data-tab="ai"]');
   await settings.waitForSelector(".mode-grid");
-  check((await settings.locator('.tab[data-tab="ai"]').textContent()).includes("AI 智能增强"), "设置页签为 AI 智能增强");
-  check((await settings.locator(".card h2").first().textContent()).includes("AI 智能增强"), "设置页标题为 AI 智能增强");
+  check((await settings.locator('.tab[data-tab="ai"]').textContent()).includes("智能增强"), "设置页签为 智能增强");
+  check((await settings.locator(".card h2").first().textContent()).includes("智能增强"), "设置页标题为 智能增强");
   check((await settings.locator('[data-act="save-ai"]').textContent()).trim() === "保存设置", "设置页保存按钮文案精简");
   check((await settings.locator(".row-title").first().textContent()).trim() === "启用", "设置页启用开关文案精简");
-  check((await settings.locator(".mode-opt").count()) === 3, "AI 智能增强提供三档模式");
+  check((await settings.locator(".mode-opt").count()) === 3, "智能增强提供三档模式");
   await settings.click('.mode-opt[data-mode="precise"]');
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(300);
-  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "precise", "AI 智能增强切换到精准模式并保存");
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "precise", "智能增强切换到精准模式并保存");
   await settings.click('.mode-opt[data-mode="standard"]');
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(300);
-  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "standard", "AI 智能增强切回标准模式");
+  check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.mode)) === "standard", "智能增强切回标准模式");
 
   await settings.fill("#ai-base", "http://example.com/v1");
   await settings.click('[data-act="save-ai"]');
   await settings.waitForTimeout(250);
-  check((await settings.locator("#app-toast").textContent()).includes("为了安全，AI 智能增强接口地址请使用 https://"), "设置页拒绝 http://example.com 接口地址");
+  check((await settings.locator("#app-toast").textContent()).includes("接口地址需使用 https://"), "设置页拒绝 http://example.com 接口地址");
   check((await settings.evaluate(() => JSON.parse(localStorage.getItem("deskcalendar-mock-v1")).settings.ai.base_url)) === "", "非法接口地址不会保存");
   await settings.fill("#ai-base", "http://localhost:8080/v1");
   await settings.fill("#ai-model", "my-model");

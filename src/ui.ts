@@ -1,5 +1,5 @@
 export const AI_BASE_URL_ERROR =
-  "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+  "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 
 /// AI 接口地址安全校验：空或 https://；本机调试允许 http://localhost / http://127.0.0.1（可带端口和路径）。
 export function validAiBaseUrl(raw: string): boolean {
@@ -47,6 +47,37 @@ export function toast(message: string, ms = 2400): void {
   node.classList.add("show");
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
+}
+
+/** 带一个操作按钮的提示条（如「已移到 03-05 · 撤销」） */
+export function toastAction(message: string, actionLabel: string, onAction: () => void, ms = 6000): void {
+  let node = document.getElementById("app-toast");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "app-toast";
+    document.body.appendChild(node);
+  }
+  node.className = "has-action";
+  node.innerHTML = "";
+  const span = document.createElement("span");
+  span.textContent = message;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "toast-act";
+  btn.textContent = actionLabel;
+  btn.addEventListener("click", () => {
+    node?.classList.remove("show");
+    onAction();
+  });
+  node.append(span, btn);
+  if (toastTimer) window.clearTimeout(toastTimer);
+  void node.offsetWidth;
+  node.classList.add("show");
+  toastTimer = window.setTimeout(() => {
+    node?.classList.remove("show");
+    while (node?.firstChild) node.removeChild(node.firstChild);
+    node?.classList.remove("has-action");
+  }, ms);
 }
 
 export interface ModalOptions {
@@ -209,6 +240,46 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
   });
 }
 
+export function modalPrompt(opts: { title: string; value?: string; placeholder?: string; confirmText?: string }): Promise<string | null> {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    wrap.innerHTML = `
+      <div class="modal-box" role="dialog" aria-modal="true">
+        <h3>${escapeHtml(opts.title)}</h3>
+        <input class="modal-input" type="text" value="${escapeHtml(opts.value || "")}" placeholder="${escapeHtml(opts.placeholder || "")}" />
+        <div class="modal-actions">
+          <button class="btn" data-v="0">取消</button>
+          <button class="btn btn-primary" data-v="1">${escapeHtml(opts.confirmText || "确定")}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const input = wrap.querySelector("input") as HTMLInputElement;
+    let resolved = false;
+    const done = (v: string | null) => {
+      if (resolved) return;
+      resolved = true;
+      close();
+      resolve(v);
+    };
+    const close = setupModal(wrap, { initialFocus: input });
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap) done(null);
+      const v = t.closest("[data-v]")?.getAttribute("data-v");
+      if (v === "0") done(null);
+      if (v === "1") done(input.value);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        done(input.value);
+      }
+    });
+    input.select();
+  });
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -330,6 +401,8 @@ export function iconSvg(name: string, size = 16): string {
     close: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
     left: '<path d="M10 3L5 8l5 5"/>',
     right: '<path d="M6 3l5 5-5 5"/>',
+    print: '<path d="M4.5 6V2.5h7V6M4.5 11.5h-2V6.5h11v5h-2"/><rect x="5" y="10" width="6" height="3.5"/>',
+    download: '<path d="M8 2.5v7M5 6.8L8 9.8l3-3M3 12.5h10"/>',
     bell: '<path d="M4 11.5V7a4 4 0 018 0v4.5l1.2 1.5H2.8L4 11.5Z"/><path d="M6.6 13.5a1.6 1.6 0 002.8 0"/>',
     repeat: '<path d="M3 6.5A3 3 0 016 3.5h7M11 1.5l2 2-2 2M13 9.5a3 3 0 01-3 3H3M5 14.5l-2-2 2-2"/>',
     folder: '<path d="M1.8 4.2h4.4l1.2 1.5h6.8v7.5H1.8V4.2Z"/>',

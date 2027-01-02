@@ -14,6 +14,24 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+fn normalize_hhmm_or_empty(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<&str> = t.split(':').collect();
+    if parts.len() != 2 {
+        return String::new();
+    }
+    let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) else {
+        return String::new();
+    };
+    if h > 23 || m > 59 {
+        return String::new();
+    }
+    format!("{h:02}:{m:02}")
+}
+
 pub fn now_str() -> String {
     Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
 }
@@ -468,6 +486,7 @@ impl Store {
                 reminders,
                 exdates,
                 rdates,
+                source_uid: existing.source_uid.clone(),
                 reminded_keys: existing.reminded_keys.clone(),
                 created_at: existing.created_at.clone(),
                 updated_at: now,
@@ -510,6 +529,7 @@ impl Store {
                 reminders,
                 exdates,
                 rdates,
+                source_uid: String::new(),
                 reminded_keys: Vec::new(),
                 created_at: now.clone(),
                 updated_at: now,
@@ -685,6 +705,16 @@ impl Store {
             _ => "system".into(),
         };
         s.backup_keep = s.backup_keep.clamp(1, 100);
+        s.remind_sound = match s.remind_sound.as_str() {
+            "beep" | "ding" | "chime" | "none" => s.remind_sound,
+            _ => "beep".into(),
+        };
+        s.dnd_start = normalize_hhmm_or_empty(&s.dnd_start);
+        s.dnd_end = normalize_hhmm_or_empty(&s.dnd_end);
+        if s.dnd_start.is_empty() != s.dnd_end.is_empty() || s.dnd_start == s.dnd_end {
+            s.dnd_start.clear();
+            s.dnd_end.clear();
+        }
         s.hotkey_toggle_calendar = s.hotkey_toggle_calendar.trim().to_string();
         if s.hotkey_toggle_calendar.is_empty() {
             return Err("热键不能为空".into());
@@ -710,7 +740,7 @@ impl Store {
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
         if !s.ai.base_url.is_empty() && !Self::valid_ai_base_url(&s.ai.base_url) {
             return Err(
-                "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）"
+                "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）"
                     .into(),
             );
         }
@@ -1096,13 +1126,39 @@ impl Store {
     pub fn import_ics_content(&mut self, content: &str) -> Result<ImportResult, String> {
         let (events, skipped) = ics::parse_ics(content)?;
         let mut imported = 0usize;
+        let mut skipped = skipped;
+        let mut seen: Vec<String> = self
+            .events_file
+            .events
+            .iter()
+            .filter(|e| !e.source_uid.is_empty())
+            .map(|e| e.source_uid.clone())
+            .collect();
         for ev in events {
+            if !ev.source_uid.is_empty() && seen.contains(&ev.source_uid) {
+                skipped += 1;
+                continue;
+            }
+            if !ev.source_uid.is_empty() {
+                seen.push(ev.source_uid.clone());
+            }
             if self.import_event(ev) {
                 imported += 1;
             }
         }
         self.save_events_file()?;
         Ok(ImportResult { imported, skipped })
+    }
+
+    /// 导出单个事件为 ICS 文本（含重复规则与提醒）。
+    pub fn export_ics_event(&self, id: &str) -> Result<String, String> {
+        let ev = self
+            .events_file
+            .events
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "事件不存在".to_string())?;
+        Ok(ics::export_ics(std::slice::from_ref(ev)))
     }
 
     pub fn export_ics_text(&self) -> String {
@@ -1245,6 +1301,52 @@ mod tests {
         let updated = store.save_event(upd).unwrap();
         assert!(updated.reminded_keys.is_empty());
         assert!(store.get_event(&saved.id).unwrap().reminded_keys.is_empty());
+    }
+
+    #[test]
+    fn ics_uid_dedupe_and_single_export() {
+        let (_dir, mut store) = new_store();
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:meet-1@example.com\r\nDTSTART:20270105T090000Z\r\nDTEND:20270105T100000Z\r\nSUMMARY:周会\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let first = store.import_ics_content(ics).unwrap();
+        assert_eq!(first.imported, 1);
+        assert_eq!(first.skipped, 0);
+        // 同一 UID 再次导入应跳过
+        let second = store.import_ics_content(ics).unwrap();
+        assert_eq!(second.imported, 0);
+        assert_eq!(second.skipped, 1);
+        assert_eq!(store.events_file.events.len(), 1);
+        assert_eq!(store.events_file.events[0].source_uid, "meet-1@example.com");
+
+        let id = store.events_file.events[0].id.clone();
+        let one = store.export_ics_event(&id).unwrap();
+        assert!(one.contains("BEGIN:VEVENT"));
+        assert!(one.contains("SUMMARY:周会"));
+        assert!(store.export_ics_event("nope").is_err());
+    }
+
+    #[test]
+    fn settings_dnd_and_work_hours_normalized() {
+        let (_dir, mut store) = new_store();
+        let saved = store
+            .update_settings(Settings {
+                week_work_only: true,
+                remind_sound: "chime".into(),
+                dnd_start: " 22:5 ".into(),
+                dnd_end: "8:00".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(saved.week_work_only);
+        assert_eq!(saved.remind_sound, "chime");
+        // 起止相同或非法时清空
+        let cleared = store
+            .update_settings(Settings { dnd_start: "22:00".into(), dnd_end: "22:00".into(), ..saved.clone() })
+            .unwrap();
+        assert!(cleared.dnd_start.is_empty() && cleared.dnd_end.is_empty());
+        let fallback = store
+            .update_settings(Settings { remind_sound: "weird".into(), ..cleared.clone() })
+            .unwrap();
+        assert_eq!(fallback.remind_sound, "beep");
     }
 
     #[test]
@@ -1408,7 +1510,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap_err();
-        assert!(err.contains("为了安全，AI 智能增强接口地址请使用 https://"), "err={err}");
+        assert!(err.contains("接口地址需使用 https://"), "err={err}");
         // 本机调试允许 http://localhost 和 http://127.0.0.1（可带端口 / 路径）
         for ok_url in [
             "http://localhost",

@@ -26,6 +26,7 @@ export interface EventItem {
   reminders: number[];
   exdates: string[];
   rdates: string[];
+  source_uid: string;
   reminded_keys: string[];
   created_at: string;
   updated_at: string;
@@ -123,6 +124,20 @@ export interface ParsedEvent {
   recurrence: string;
 }
 
+export interface EventTemplate {
+  name: string;
+  title: string;
+  all_day: boolean;
+  start_time: string;
+  end_time: string;
+  notes: string;
+  color: string;
+  remind: string;
+  reminders: number[];
+  repeat: string;
+  category: string;
+}
+
 export interface Settings {
   version: number;
   theme: "light" | "dark" | "system";
@@ -134,7 +149,12 @@ export interface Settings {
   calendar_visible: boolean;
   calendar_window: WindowState | null;
   categories: Category[];
+  templates: EventTemplate[];
   ai: AiSettings;
+  week_work_only: boolean;
+  remind_sound: string;
+  dnd_start: string;
+  dnd_end: string;
 }
 
 export interface HolidayDay {

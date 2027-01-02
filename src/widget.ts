@@ -1,4 +1,5 @@
 import { api, onEvent } from "./api";
+import { playIfAllowed } from "./sound";
 import { isTauri } from "./env";
 import { lunarFullLabel, lunarInfo, type LunarKind } from "./lunar";
 import { localDateStr, weekdayIndexMon } from "./recurrence";
@@ -44,6 +45,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
         <div class="widget-grid"></div>
         <footer class="widget-day"></footer>
       </div>
+      <div class="w-tip hidden" role="tooltip"></div>
       <div class="resize-handle rh-n" data-resize="North"></div>
       <div class="resize-handle rh-s" data-resize="South"></div>
       <div class="resize-handle rh-w" data-resize="West"></div>
@@ -62,6 +64,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
   const gridEl = $(".widget-grid", root);
   const dayEl = $(".widget-day", root);
   const maskEl = $(".mock-hidden-mask", root);
+  const tipEl = $(".w-tip", root);
 
   function cells(): CellInfo[] {
     const year = viewDate.getFullYear();
@@ -136,6 +139,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     monthEl.textContent = `${year} 年 ${month + 1} 月`;
     const map = occByDate();
     const list = cells();
+    hideTip();
     gridEl.innerHTML = list
       .map((c) => {
         const lbl = dayLabel(c.date);
@@ -166,6 +170,52 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
       .join("");
     renderDayPanel();
   }
+
+  function showTip(cell: HTMLElement): void {
+    if (!settings) return;
+    const date = cell.dataset.date || "";
+    const occs = occByDate()[date] || [];
+    const d = new Date(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)));
+    const lunar = lunarFullLabel(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const head = `${d.getMonth() + 1}月${d.getDate()}日 ${weekdayName(date)}<span class="w-tip-lunar">${escapeHtml(lunar)}</span>`;
+    const rows = occs.length
+      ? occs.slice(0, 3).map((o) => {
+          const col = colorVars(eventColorKey(o, settings!.categories || []), settings!.theme);
+          return `<div class="w-tip-row"><i style="background:${col.dot}"></i><span class="w-tip-time">${o.all_day ? "全天" : escapeHtml(o.start_time)}</span><span class="w-tip-title">${escapeHtml(o.title)}</span></div>`;
+        })
+        .join("")
+      : `<div class="w-tip-empty">这一天没有安排</div>`;
+    const more = occs.length > 3 ? `<div class="w-tip-more">还有 ${occs.length - 3} 个</div>` : "";
+    tipEl.innerHTML = `<div class="w-tip-head">${head}</div>${rows}${more}`;
+    tipEl.classList.remove("hidden");
+    const r = cell.getBoundingClientRect();
+    const tw = tipEl.offsetWidth;
+    const th = tipEl.offsetHeight;
+    let left = r.left + r.width / 2 - tw / 2;
+    left = Math.max(6, Math.min(window.innerWidth - tw - 6, left));
+    let top = r.bottom + 6;
+    if (top + th > window.innerHeight - 6) top = Math.max(6, r.top - th - 6);
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideTip(): void {
+    tipEl.classList.add("hidden");
+  }
+
+  gridEl.addEventListener("mouseover", (e) => {
+    const cell = (e.target as HTMLElement).closest(".wcell") as HTMLElement | null;
+    if (cell) showTip(cell);
+  });
+  gridEl.addEventListener("mouseout", (e) => {
+    const cell = (e.target as HTMLElement).closest(".wcell") as HTMLElement | null;
+    if (cell) hideTip();
+  });
+  gridEl.addEventListener("focusin", (e) => {
+    const cell = (e.target as HTMLElement).closest(".wcell") as HTMLElement | null;
+    if (cell) showTip(cell);
+  });
+  gridEl.addEventListener("focusout", hideTip);
 
   function selectDate(date: string): void {
     selectedDate = date;
@@ -267,7 +317,10 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
   await onResized(() => void saveState());
 
   await onEvent("events-changed", () => void reload());
-  await onEvent("reminders-fired", () => void reload());
+  await onEvent("reminders-fired", () => {
+    if (settings) playIfAllowed(settings.remind_sound || "beep", settings.dnd_start || "", settings.dnd_end || "");
+    void reload();
+  });
   await onEvent("settings-changed", (s: Settings) => {
     settings = s;
     render();

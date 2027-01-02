@@ -11,19 +11,19 @@ img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
 d = ImageDraw.Draw(img)
 
 # 阴影
-d.rounded_rectangle((60, 76, 464, 472), radius=64, fill=(92, 70, 38, 50))
+d.rounded_rectangle((60, 76, 464, 472), radius=64, fill=(15, 35, 32, 50))
 # 日历纸张
-d.rounded_rectangle((48, 56, 464, 456), radius=60, fill=(255, 251, 242, 255))
-# 顶部暖色页眉
-d.rounded_rectangle((48, 56, 464, 196), radius=60, fill=(214, 122, 62, 255))
-d.rectangle((48, 140, 464, 196), fill=(214, 122, 62, 255))
+d.rounded_rectangle((48, 56, 464, 456), radius=60, fill=(255, 255, 255, 255))
+# 顶部黛青页眉
+d.rounded_rectangle((48, 56, 464, 196), radius=60, fill=(29, 107, 95, 255))
+d.rectangle((48, 140, 464, 196), fill=(29, 107, 95, 255))
 # 装订环
 for x in (156, 356):
-    d.rounded_rectangle((x - 17, 24, x + 17, 104), radius=16, fill=(74, 52, 34, 255))
-    d.rounded_rectangle((x - 8, 34, x + 8, 94), radius=8, fill=(255, 244, 224, 255))
+    d.rounded_rectangle((x - 17, 24, x + 17, 104), radius=16, fill=(29, 43, 46, 255))
+    d.rounded_rectangle((x - 8, 34, x + 8, 94), radius=8, fill=(236, 244, 242, 255))
 # 页眉上的小点（周末提示）
 for x in (92, 128, 384, 420):
-    d.ellipse((x - 9, 112, x + 9, 130), fill=(255, 240, 220, 235))
+    d.ellipse((x - 9, 112, x + 9, 130), fill=(226, 242, 238, 235))
 # 数字 31
 try:
     font = ImageFont.load_default(size=210)
@@ -34,10 +34,10 @@ bbox = d.textbbox((0, 0), text, font=font)
 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
 tx = (SIZE - tw) // 2 - bbox[0]
 ty = 214 + (232 - th) // 2 - bbox[1]
-d.text((tx, ty), text, font=font, fill=(58, 46, 34, 255))
+d.text((tx, ty), text, font=font, fill=(24, 33, 31, 255))
 # 底部小圆点
 for i, x in enumerate((196, 256, 316)):
-    color = (214, 122, 62, 255) if i == 1 else (196, 182, 162, 255)
+    color = (29, 107, 95, 255) if i == 1 else (194, 206, 201, 255)
     d.ellipse((x - 12, 412, x + 12, 436), fill=color)
 
 img.resize((512, 512), Image.LANCZOS).save(ICONS / "icon.png")

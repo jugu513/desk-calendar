@@ -380,6 +380,7 @@ mod tests {
             reminders: Vec::new(),
             exdates: Vec::new(),
             rdates: Vec::new(),
+            source_uid: String::new(),
             reminded_keys: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),

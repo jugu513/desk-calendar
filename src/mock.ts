@@ -76,7 +76,12 @@ function defaultSettings(): T.Settings {
     calendar_visible: true,
     calendar_window: null,
     categories: defaultCategories(),
+    templates: [],
     ai: defaultAi(),
+    week_work_only: false,
+    remind_sound: "beep",
+    dnd_start: "",
+    dnd_end: "",
   };
 }
 
@@ -120,6 +125,7 @@ function seedEvents(): T.EventItem[] {
     reminders: [],
     exdates: [],
     rdates: [],
+    source_uid: "",
     reminded_keys: [],
     created_at: now,
     updated_at: now,
@@ -707,6 +713,7 @@ function applyMockPlan(s: MockState, plan: string, undo: MockUndoData): string[]
           reminders,
           exdates: [],
           rdates: [],
+          source_uid: "",
           reminded_keys: [],
           created_at: now,
           updated_at: now,
@@ -828,7 +835,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         settings: s.settings,
         holidays: s.holidays,
         paths: mockPaths(),
-        version: "0.1.0",
+        version: "0.1.1",
         event_count: s.events.length,
       } satisfies T.Bootstrap;
     case "list_events":
@@ -921,6 +928,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         category,
         exdates,
         rdates,
+        source_uid: "",
         reminded_keys: [],
         created_at: now,
         updated_at: now,
@@ -948,6 +956,27 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "get_holidays":
       return s.holidays;
+    case "save_holidays": {
+      const f = args.file && typeof args.file === "object" ? args.file : {};
+      const rawDays = f.days && typeof f.days === "object" ? f.days : {};
+      const keys = Object.keys(rawDays);
+      if (keys.length > 400) throw new Error("最多 400 条节假日");
+      const days: Record<string, { name: string; off: boolean }> = {};
+      for (const k of keys) {
+        const date = String(k).trim();
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+        const dt = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+        if (!m || !dt || dt.getFullYear() !== Number(m[1]) || dt.getMonth() !== Number(m[2]) - 1 || dt.getDate() !== Number(m[3])) {
+          throw new Error(`日期格式不对：${date}`);
+        }
+        const src = rawDays[k] || {};
+        days[date] = { name: Array.from(String(src.name || "").trim()).slice(0, 20).join(""), off: src.off !== false };
+      }
+      s.holidays = { version: 1, note: Array.from(String(f.note || "").trim()).slice(0, 200).join(""), days };
+      save(s);
+      emit("holidays-changed", s.holidays);
+      return s.holidays;
+    }
     case "toggle_calendar": {
       s.settings.calendar_visible = !s.settings.calendar_visible;
       save(s);
@@ -994,6 +1023,21 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         cats.push({ name, color: validColor(String(c?.color || "orange")) });
       }
       incoming.categories = cats;
+      incoming.week_work_only = Boolean(incoming.week_work_only);
+      incoming.remind_sound = ["beep", "ding", "chime", "none"].includes(String(incoming.remind_sound)) ? String(incoming.remind_sound) : "beep";
+      const hhmm = (raw: unknown): string => {
+        const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw ?? "").trim());
+        if (!m) return "";
+        const h = Number(m[1]);
+        const mi = Number(m[2]);
+        return h <= 23 && mi <= 59 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : "";
+      };
+      incoming.dnd_start = hhmm(incoming.dnd_start);
+      incoming.dnd_end = hhmm(incoming.dnd_end);
+      if (!incoming.dnd_start || !incoming.dnd_end || incoming.dnd_start === incoming.dnd_end) {
+        incoming.dnd_start = "";
+        incoming.dnd_end = "";
+      }
       const ai = { ...defaultAi(), ...(incoming.ai || {}) };
       ai.enabled = ai.enabled !== false;
       ai.base_url = String(ai.base_url || "").trim().replace(/\/+$/, "");
@@ -1005,10 +1049,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
       if (ai.base_url && ai.base_url !== BUILTIN_AI_BASE) {
         if (!ai.api_key) {
-          throw new Error("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型");
+          throw new Error("自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）");
         }
         if (!ai.model) {
-          throw new Error("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型");
+          throw new Error("自定义接口地址时请填写模型名（使用内置模型请留空地址）");
         }
       }
       ai.mode = mockMode(ai.mode);
@@ -1039,7 +1083,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (!instruction) throw new Error("输入一句话，例如：明天下午3点开会 1小时，提前15分钟提醒");
       if (Array.from(instruction).length > 500) throw new Error("这句话太长了，最多 500 字");
       const ai = s.settings.ai || defaultAi();
-      if (ai.enabled === false) throw new Error("AI 智能增强未开启，请先到设置里开启");
+      if (ai.enabled === false) throw new Error("智能增强未开启，请先到设置里开启");
       const mode = mockMode(ai.mode);
       const plan = buildMockPlan(instruction, s);
       const choice = mockChoice(instruction);
@@ -1198,6 +1242,48 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return "桌面日程-导出.zip";
     case "export_ics":
       return "桌面日程-导出.ics";
+    case "export_ics_event": {
+      const ev = s.events.find((e) => e.id === args.id);
+      if (!ev) throw new Error("事件不存在");
+      const d = ev.date.replace(/-/g, "");
+      const start = ev.all_day ? `DTSTART;VALUE=DATE:${d}` : `DTSTART:${d}T${ev.start_time.replace(":", "")}00`;
+      return [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//deskcalendar//mock//CN",
+        "BEGIN:VEVENT",
+        `UID:${ev.source_uid || `${ev.id}@deskcalendar`}`,
+        start,
+        `SUMMARY:${ev.title}`,
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "",
+      ].join("\r\n");
+    }
+    case "parse_holidays_text": {
+      let parsed: any;
+      try {
+        parsed = JSON.parse(String(args.text || ""));
+      } catch {
+        throw new Error("不是有效的节假日文件");
+      }
+      const rawDays = parsed && typeof parsed.days === "object" && parsed.days ? parsed.days : null;
+      if (!rawDays) throw new Error("不是有效的节假日文件");
+      const keys = Object.keys(rawDays);
+      if (keys.length > 400) throw new Error("最多 400 条节假日");
+      const days: Record<string, { name: string; off: boolean }> = {};
+      for (const k of keys) {
+        const date = String(k).trim();
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+        const dt = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+        if (!m || !dt || dt.getFullYear() !== Number(m[1]) || dt.getMonth() !== Number(m[2]) - 1 || dt.getDate() !== Number(m[3])) {
+          throw new Error(`日期格式不对：${date}`);
+        }
+        const src = rawDays[k] || {};
+        days[date] = { name: Array.from(String(src.name || "").trim()).slice(0, 20).join(""), off: src.off !== false };
+      }
+      return { version: 1, note: Array.from(String(parsed.note || "").trim()).slice(0, 200).join(""), days };
+    }
     case "import_path":
       return { imported: 0, skipped: 0 } satisfies T.ImportResult;
     case "open_url":

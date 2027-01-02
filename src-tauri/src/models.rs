@@ -33,6 +33,10 @@ fn default_hotkey_calendar() -> String {
 fn default_backup_keep() -> u32 {
     10
 }
+fn default_remind_sound() -> String {
+    "beep".into()
+}
+
 fn default_remind() -> String {
     DEFAULT_REMIND.into()
 }
@@ -63,7 +67,7 @@ pub fn default_categories() -> Vec<Category> {
     ]
 }
 
-/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+/// 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiSettings {
     #[serde(default = "default_true")]
@@ -91,7 +95,7 @@ impl Default for AiSettings {
     }
 }
 
-/// AI 智能增强生成的日程计划（DSL）与复核结果
+/// 智能增强生成的日程计划（DSL）与复核结果
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiPlan {
     pub mode: String,
@@ -104,7 +108,7 @@ pub struct AiPlan {
     pub choice: String,
 }
 
-/// AI 智能增强执行计划后的结果消息
+/// 智能增强执行计划后的结果消息
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiApplyResult {
     #[serde(default)]
@@ -114,7 +118,7 @@ pub struct AiApplyResult {
     pub history_id: String,
 }
 
-/// AI 智能增强操作留痕：一条执行记录，带撤回所需的快照数据
+/// 智能增强操作留痕：一条执行记录，带撤回所需的快照数据
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct AiHistoryEntry {
     #[serde(default)]
@@ -214,6 +218,9 @@ pub struct Event {
     /// 额外重复日期 YYYY-MM-DD（RDATE）
     #[serde(default)]
     pub rdates: Vec<String>,
+    /// ICS 来源 UID，用于导入去重；手工事件为空
+    #[serde(default)]
+    pub source_uid: String,
     /// 已提醒过的发生时间键（date + T + time + @提前分钟）
     #[serde(default)]
     pub reminded_keys: Vec<String>,
@@ -297,6 +304,33 @@ pub struct ReminderHit {
     pub key: String,
 }
 
+/// 事件模板：新建时一键填入常用字段，日期取当前选的日期
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct EventTemplate {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub all_day: bool,
+    #[serde(default)]
+    pub start_time: String,
+    #[serde(default)]
+    pub end_time: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub remind: String,
+    #[serde(default)]
+    pub reminders: Vec<i64>,
+    #[serde(default)]
+    pub repeat: String,
+    #[serde(default)]
+    pub category: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
     #[serde(default = "default_version")]
@@ -320,7 +354,20 @@ pub struct Settings {
     #[serde(default = "default_categories")]
     pub categories: Vec<Category>,
     #[serde(default)]
+    pub templates: Vec<EventTemplate>,
+    #[serde(default)]
     pub ai: AiSettings,
+    /// 周视图只显示 8:00–22:00
+    #[serde(default)]
+    pub week_work_only: bool,
+    /// 提醒提示音：beep / ding / chime / none
+    #[serde(default = "default_remind_sound")]
+    pub remind_sound: String,
+    /// 勿扰时段（HH:MM），起止都非空且起止不同才生效
+    #[serde(default)]
+    pub dnd_start: String,
+    #[serde(default)]
+    pub dnd_end: String,
 }
 
 impl Default for Settings {
@@ -336,7 +383,12 @@ impl Default for Settings {
             calendar_visible: true,
             calendar_window: None,
             categories: default_categories(),
+            templates: Vec::new(),
             ai: AiSettings::default(),
+            week_work_only: false,
+            remind_sound: default_remind_sound(),
+            dnd_start: String::new(),
+            dnd_end: String::new(),
         }
     }
 }

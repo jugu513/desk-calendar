@@ -1,7 +1,7 @@
 import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, GITHUB_REPO, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
 import { applyAppTheme, colorVars, EVENT_COLORS } from "./theme";
-import type { Category, DataUsage, Settings } from "./types";
+import type { Category, DataUsage, HolidaysFile, Settings } from "./types";
 import { $, AI_BASE_URL_ERROR, escapeHtml, formatBytes, iconSvg, modalConfirm, toast, validAiBaseUrl } from "./ui";
 import { windowReady } from "./win";
 
@@ -48,6 +48,102 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   let hotkeyErrors: string[] = [];
   let catDraft: Category[] = [];
   let aiModeDraft: "fast" | "standard" | "precise" = "standard";
+  let holidaysFile: HolidaysFile = { version: 1, note: "", days: {} };
+
+  function readHolidayRows(): HolidaysFile {
+    const days: HolidaysFile["days"] = {};
+    body.querySelectorAll<HTMLElement>(".hol-row").forEach((row) => {
+      const date = row.dataset.holDate || "";
+      if (!date) return;
+      days[date] = {
+        name: ((row.querySelector(".hol-name") as HTMLInputElement)?.value || "").trim(),
+        off: (row.querySelector(".hol-off") as HTMLSelectElement)?.value !== "0",
+      };
+    });
+    return { version: 1, note: holidaysFile.note || "", days };
+  }
+
+  async function persistHolidays(next: HolidaysFile): Promise<void> {
+    try {
+      holidaysFile = await api.saveHolidays(next);
+      toast("节假日已保存");
+      render();
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  function exportHolidaysFile(): void {
+    const blob = new Blob([JSON.stringify(holidaysFile, null, 2)], { type: "application/json;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "holidays.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast("已导出节假日");
+  }
+
+  async function importHolidaysFile(input: HTMLInputElement): Promise<void> {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = await api.parseHolidaysText(text);
+      const count = Object.keys(parsed.days || {}).length;
+      const merged: HolidaysFile = {
+        version: 1,
+        note: parsed.note || holidaysFile.note,
+        days: { ...holidaysFile.days, ...parsed.days },
+      };
+      const saved = await api.saveHolidays(merged);
+      holidaysFile = saved;
+      toast(`已导入 ${count} 条节假日`);
+      render();
+    } catch (err) {
+      toast(String(err));
+    }
+  }
+
+  function holidaysCardHtml(): string {
+    const entries = Object.entries(holidaysFile.days || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    const years = Array.from(new Set(entries.map(([d]) => d.slice(0, 4)))).sort();
+    const thisYear = String(new Date().getFullYear());
+    const missing = !years.includes(thisYear);
+    const rows = entries.length
+      ? entries
+          .map(
+            ([date, day]) => `<div class="hol-row" data-hol-date="${escapeHtml(date)}">
+            <span class="hol-date">${escapeHtml(date)}</span>
+            <input class="hol-name" maxlength="20" placeholder="名称" value="${escapeHtml(day.name || "")}" aria-label="${escapeHtml(date)} 名称" />
+            <select class="hol-off" aria-label="${escapeHtml(date)} 休或班">
+              <option value="1" ${day.off ? "selected" : ""}>休</option>
+              <option value="0" ${!day.off ? "selected" : ""}>班</option>
+            </select>
+            <button class="btn btn-sm btn-ghost" data-hol-del="${escapeHtml(date)}">删除</button>
+          </div>`,
+          )
+          .join("")
+      : `<div class="card-text">还没有节假日数据。</div>`;
+    return `<section class="card" id="holidays-card">
+        <h2>节假日与调休</h2>
+        <p class="card-text">已加载：${years.length ? escapeHtml(years.join("、")) : "无"}${missing ? `；未加载 ${thisYear} 年节假日` : ""}。改动立即生效。</p>
+        <div class="hol-list" id="hol-list">${rows}</div>
+        <div class="hol-actions">
+          <button class="btn btn-sm" data-act="export-holidays">导出</button>
+          <button class="btn btn-sm" data-act="import-holidays">导入</button>
+          <input type="file" id="hol-import-file" accept=".json,application/json" hidden />
+        </div>
+        <div class="hol-add">
+          <input type="date" id="hol-new-date" aria-label="新增日期" />
+          <input id="hol-new-name" maxlength="20" placeholder="名称（可空）" aria-label="新增名称" />
+          <select id="hol-new-off" aria-label="新增休或班"><option value="1">休</option><option value="0">班</option></select>
+          <button class="btn btn-sm" id="hol-add-btn">添加</button>
+        </div>
+      </section>`;
+  }
 
   root.innerHTML = `
     <div class="settings-shell">
@@ -57,7 +153,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <button class="tab" data-tab="general">通用</button>
           <button class="tab" data-tab="appearance">外观</button>
           <button class="tab" data-tab="categories">分类</button>
-          <button class="tab" data-tab="ai">AI 智能增强</button>
+          <button class="tab" data-tab="ai">智能增强</button>
           <button class="tab" data-tab="data">数据</button>
           <button class="tab" data-tab="about">关于</button>
         </nav>
@@ -99,7 +195,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     body.innerHTML = `
       <section class="card">
         <h2>事件分类</h2>
-        <p class="card-text">事件可以归到某个分类，挂件打点、事件列表和月历按分类颜色显示。最多 12 个分类；删除或改名后，原来归到这个分类的事件会变成未分类。</p>
+        <p class="card-text">最多 12 个分类。删除或改名后，原事件变为未分类。</p>
         <div class="cat-list">
           ${
             catDraft.length
@@ -115,12 +211,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
                     </div>`,
                   )
                   .join("")
-              : `<div class="muted-line">还没有分类，点下面的按钮添加。</div>`
+              : `<div class="muted-line">还没有分类</div>`
           }
         </div>
         <div class="btn-row">
           <button class="btn" data-act="add-cat" ${catDraft.length >= 12 ? "disabled" : ""}>添加分类</button>
-          <button class="btn btn-primary" data-act="save-cats">保存分类</button>
+          <button class="btn" data-act="save-cats">保存分类</button>
         </div>
       </section>`;
   }
@@ -136,10 +232,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     ];
     body.innerHTML = `
       <section class="card">
-        <h2>AI 智能增强</h2>
-        <p class="card-text">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填就能用。想换自己的模型，填下面三项即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <h2>智能增强</h2>
+        <p class="card-text">留空使用内置模型（讯飞星火 lite），或填写自己的 OpenAI 兼容接口。</p>
         <div class="row">
-          <div class="row-main"><div class="row-title">启用</div><div class="row-desc">关闭后，管理窗口里的 AI 智能增强会提示先到设置里开启。</div></div>
+          <div class="row-main"><div class="row-title">启用</div><div class="row-desc">关闭后入口不可用</div></div>
           <label class="switch"><input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /><span></span></label>
         </div>
         <div class="ai-mode-block">
@@ -155,12 +251,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           </div>
         </div>
         <div class="ai-form">
-          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
-          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
-          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空使用内置地址" value="${escapeHtml(ai.base_url)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空使用内置模型" value="${escapeHtml(ai.model)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空使用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="card-text">只做纯文本对话，不读图片。密钥只保存在本机 settings.json，导出和备份时会去掉。</p>
-        <div class="btn-row"><button class="btn btn-primary" data-act="save-ai">保存设置</button></div>
+        <p class="card-text">只发送文字。密钥存于本机 settings.json，备份与导出不含密钥。</p>
+        <div class="btn-row"><button class="btn" data-act="save-ai">保存设置</button></div>
       </section>`;
   }
 
@@ -176,35 +272,56 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="row">
           <div class="row-main">
             <div class="row-title">显示 / 隐藏日历挂件</div>
-            <div class="row-desc">例如 Ctrl+Alt+C，修改后立即生效。</div>
+            <div class="row-desc">例如 Ctrl+Alt+C</div>
             ${hotkeyErrors.length ? `<div class="err-line">${hotkeyErrors.map(escapeHtml).join("<br>")}</div>` : ""}
           </div>
           <div class="row-side">
             <input type="text" class="in-hotkey" value="${escapeHtml(s.hotkey_toggle_calendar)}" placeholder="Ctrl+Alt+C" />
-            <button class="btn btn-primary" data-act="save-hotkey">保存热键</button>
+            <button class="btn" data-act="save-hotkey">保存热键</button>
           </div>
         </div>
       </section>
       <section class="card">
         <h2>日历挂件</h2>
-        <p class="card-text">挂件在桌面置顶显示，拖动可移动，拖边缘可缩放，位置和大小会自动记住。点日期在挂件下方查看当天事件，双击日期新建事件。</p>
+        <p class="card-text">拖动移动，拖边缘缩放，位置和大小自动记住。双击日期新建事件。</p>
         <div class="btn-row">
-          <button class="btn btn-primary" data-act="show-widget">${iconSvg("calendar", 14)} 显示日历挂件</button>
+          <button class="btn" data-act="show-widget">${iconSvg("calendar", 14)} 显示日历挂件</button>
           <button class="btn" data-act="hide-widget">隐藏日历挂件</button>
         </div>
       </section>
+      <section class="card" id="remind-card">
+        <h2>提醒</h2>
+        <div class="row">
+          <div class="row-main"><div class="row-title">提示音</div><div class="row-desc">事件到点时在挂件与管理窗口播放</div></div>
+          <select id="set-remind-sound" aria-label="提醒提示音">
+            <option value="beep" ${s.remind_sound === "beep" ? "selected" : ""}>两声短音</option>
+            <option value="ding" ${s.remind_sound === "ding" ? "selected" : ""}>轻叮</option>
+            <option value="chime" ${s.remind_sound === "chime" ? "selected" : ""}>三连音</option>
+            <option value="none" ${s.remind_sound === "none" ? "selected" : ""}>静音</option>
+          </select>
+        </div>
+        <div class="row">
+          <div class="row-main"><div class="row-title">勿扰时段</div><div class="row-desc">这段时间不弹通知、不响提示音；两端都留空即关闭</div></div>
+          <div class="row-side dnd-side">
+            <input type="time" id="set-dnd-start" value="${escapeHtml(s.dnd_start || "")}" aria-label="勿扰开始" />
+            <span>—</span>
+            <input type="time" id="set-dnd-end" value="${escapeHtml(s.dnd_end || "")}" aria-label="勿扰结束" />
+          </div>
+        </div>
+      </section>
+      ${holidaysCardHtml()}
       <section class="card">
         <h2>托盘</h2>
-        <p class="card-text">托盘图标左键显示日历挂件，双击打开管理窗口。右键菜单可以切换挂件显示 / 隐藏、新建事件、查看今日与近期事件、打开设置和退出。</p>
+        <p class="card-text">左键显示挂件，双击打开管理。右键可切换显示、新建事件、打开设置。</p>
       </section>`;
   }
 
   function renderAppearance(): void {
     const s = settings!;
     const themes: [string, string, string][] = [
-      ["light", "浅色", "暖纸色背景"],
-      ["dark", "深色", "夜间使用"],
-      ["system", "跟随系统", "跟随 Windows 的深浅色设置"],
+      ["light", "浅色", "白色"],
+      ["dark", "深色", "暗色"],
+      ["system", "跟随系统", "随 Windows"],
     ];
     body.innerHTML = `
       <section class="card">
@@ -221,8 +338,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </section>
       <section class="card">
         <h2>事件颜色</h2>
-        <p class="card-text">新建或编辑事件时可以从这几种颜色里选。</p>
-        <div class="color-list">
+                <div class="color-list">
           ${EVENT_COLORS.map(
             (c) => `<span class="color-chip"><i style="background:${colorVars(c.key, s.theme).dot}"></i>${c.name}</span>`,
           ).join("")}
@@ -247,13 +363,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <h2>文件夹</h2>
         <div class="path-row"><div><div class="row-title">数据文件夹</div><div class="path-text">${escapeHtml(usage?.paths.data_dir || s.data_dir || "默认（%APPDATA%\\桌面日程）")}</div></div><button class="btn btn-sm" data-act="open-data">打开</button></div>
         <div class="path-row"><div><div class="row-title">备份文件夹</div><div class="path-text">${escapeHtml(usage?.paths.backups_dir || "数据文件夹\\backups")}</div></div><button class="btn btn-sm" data-act="open-backups">打开</button></div>
-        <div class="path-row"><div><div class="row-title">节假日文件</div><div class="path-text">${escapeHtml(usage?.paths.holidays_file || "数据文件夹\\holidays.json")}</div><div class="row-desc">节假日从 holidays.json 读取，可以自行替换。格式和替换方法见 docs/FAQ.md。</div></div><button class="btn btn-sm" data-act="reload-holidays">重新读取</button></div>
+        <div class="path-row"><div><div class="row-title">节假日文件</div><div class="path-text">${escapeHtml(usage?.paths.holidays_file || "数据文件夹\\holidays.json")}</div><div class="row-desc">从 holidays.json 读取，可自行替换</div></div><button class="btn btn-sm" data-act="reload-holidays">重新读取</button></div>
       </section>
       <section class="card">
         <h2>备份与迁移</h2>
-        <p class="card-text">程序每天会自动备份一次，默认保留最近 10 份。导出 zip 包含事件和节假日；导入 zip 会把里面的事件追加到当前数据里。</p>
+        <p class="card-text">每天自动备份，保留最近 10 份。导出 zip 含事件和节假日；导入为追加。</p>
         <div class="btn-row">
-          <button class="btn" data-act="backup-now">立即备份</button>
+          <button class="btn" data-act="backup-now">备份</button>
           <button class="btn" data-act="export-zip">导出全部（zip）</button>
           <button class="btn" data-act="import-zip">导入备份（zip）</button>
           <button class="btn" data-act="export-ics">导出 ICS</button>
@@ -266,15 +382,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </section>
       <section class="card">
         <h2>数据文件夹位置</h2>
-        <p class="card-text">默认在 %APPDATA%\\桌面日程。可以改到别的文件夹，事件、节假日和备份会一起移动。</p>
+        <p class="card-text">默认 %APPDATA%\\桌面日程，可改到其他文件夹。</p>
         <div class="row">
           <div class="row-main"><input type="text" class="in-datadir" value="${escapeHtml(s.data_dir)}" placeholder="留空恢复默认位置" /></div>
-          <div class="row-side"><button class="btn btn-primary" data-act="apply-datadir">应用</button></div>
+          <div class="row-side"><button class="btn" data-act="apply-datadir">应用</button></div>
         </div>
       </section>
       <section class="card danger-zone">
         <h2>卸载</h2>
-        <p class="card-text">卸载会删除桌面和开始菜单的快捷方式以及程序文件，之后会询问是否删除事件和设置。</p>
+        <p class="card-text">删除快捷方式和程序文件，之后可选择是否删除数据。</p>
         <div class="btn-row"><button class="btn btn-danger" data-act="uninstall">卸载桌面日程</button></div>
       </section>`;
     void refreshUsage();
@@ -308,15 +424,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="about-logo">${iconSvg("calendar", 28)}</div>
         <div>
           <h2>${APP_NAME} <span class="ver">v${APP_VERSION}</span></h2>
-          <p class="card-text">放在桌面的月历挂件和事件管理工具。数据保存在本机，不需要账号，也不会上传。</p>
+          <p class="card-text">桌面日历挂件和事件管理。数据保存在本机。</p>
         </div>
       </section>
       <section class="card">
         <h2>检查更新</h2>
         <div class="row">
-          <div class="row-main"><div class="row-title">当前版本 v${APP_VERSION}</div><div class="row-desc" id="update-result">点右侧按钮从 GitHub 获取最新发布。</div></div>
+          <div class="row-main"><div class="row-title">当前版本 v${APP_VERSION}</div><div class="row-desc" id="update-result">从 GitHub 检查最新发布</div></div>
           <div class="row-side">
-            <button class="btn btn-primary" data-act="check-update">检查更新</button>
+            <button class="btn" data-act="check-update">检查更新</button>
             <button class="btn" data-act="open-releases">打开发布页</button>
           </div>
         </div>
@@ -351,6 +467,35 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   root.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    const holDel = t.closest("[data-hol-del]") as HTMLElement | null;
+    if (holDel?.dataset.holDel) {
+      const next = readHolidayRows();
+      delete next.days[holDel.dataset.holDel];
+      void persistHolidays(next);
+      return;
+    }
+    if (t.closest('[data-act="export-holidays"]')) {
+      exportHolidaysFile();
+      return;
+    }
+    if (t.closest('[data-act="import-holidays"]')) {
+      (document.getElementById("hol-import-file") as HTMLInputElement | null)?.click();
+      return;
+    }
+    if (t.id === "hol-add-btn") {
+      const date = (document.getElementById("hol-new-date") as HTMLInputElement)?.value || "";
+      if (!date) {
+        toast("请选择日期");
+        return;
+      }
+      const next = readHolidayRows();
+      next.days[date] = {
+        name: ((document.getElementById("hol-new-name") as HTMLInputElement)?.value || "").trim(),
+        off: (document.getElementById("hol-new-off") as HTMLSelectElement)?.value !== "0",
+      };
+      void persistHolidays(next);
+      return;
+    }
     const tabBtn = t.closest(".tab") as HTMLElement | null;
     if (tabBtn?.dataset.tab) {
       const next = tabBtn.dataset.tab;
@@ -647,6 +792,34 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   body.addEventListener("change", (e) => {
     const t = e.target as HTMLElement;
+    if (t.matches(".hol-name, .hol-off")) {
+      void persistHolidays(readHolidayRows());
+      return;
+    }
+    if (t.id === "hol-import-file") {
+      void importHolidaysFile(t as HTMLInputElement);
+      return;
+    }
+    if (t.id === "set-remind-sound") {
+      void saveSettingsPatch({ remind_sound: (t as HTMLSelectElement).value })
+        .then(() => toast("已保存"))
+        .catch((err) => toast(String(err)));
+      return;
+    }
+    if (t.id === "set-dnd-start" || t.id === "set-dnd-end") {
+      const start = (document.getElementById("set-dnd-start") as HTMLInputElement)?.value || "";
+      const end = (document.getElementById("set-dnd-end") as HTMLInputElement)?.value || "";
+      void saveSettingsPatch({ dnd_start: start, dnd_end: end })
+        .then((saved) => {
+          if (start || end) {
+            if (!saved.dnd_start || !saved.dnd_end) toast("勿扰时段需要起止都填，且不能相同");
+            else toast("已保存");
+          }
+          render();
+        })
+        .catch((err) => toast(String(err)));
+      return;
+    }
     if (t.classList.contains("sw-autostart") && settings) {
       const checked = (t as HTMLInputElement).checked;
       void saveSettingsPatch({ autostart: checked })
@@ -696,9 +869,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   await onEvent("data-changed", () => {
     if (tab === "data") void refreshUsage();
   });
+  await onEvent("holidays-changed", (h: HolidaysFile) => {
+    if (h && h.days) holidaysFile = h;
+  });
 
   const boot = await api.bootstrap();
   settings = boot.settings;
+  holidaysFile = boot.holidays && boot.holidays.days ? boot.holidays : holidaysFile;
   catDraft = cloneCategories(settings.categories);
   hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
   const pendingTab = await api.takeSettingsTab().catch(() => null);
